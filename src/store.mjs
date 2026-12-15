@@ -5,6 +5,7 @@
  *  - P1: branch_clock, next_action, status_items
  *  - P2: impressions, keepsakes, memory_audit
  *  - P3: topics, topic_hits, topic_links
+ *  - P4: self_journal (第一人称反刍日记), self_narratives (dsh-soul 式版本化自我编译与试用回滚)
  */
 import { DatabaseSync } from 'node:sqlite';
 
@@ -136,6 +137,39 @@ export class TideMemStore {
         co_count INTEGER NOT NULL DEFAULT 1,
         PRIMARY KEY (a, b)
       );
+
+      -- P4: 第一人称反刍日记（打破“缸中之脑”，由她自己执笔消化经历）
+      CREATE TABLE IF NOT EXISTS self_journal (
+        id           TEXT PRIMARY KEY,
+        scope        TEXT NOT NULL DEFAULT 'general',
+        entry_text   TEXT NOT NULL,                     -- 第一人称“我”的感受与理解
+        modality     TEXT NOT NULL DEFAULT 'real',      -- 'real' | 'imagined' | 'uncertain'
+        linked_topic TEXT NOT NULL DEFAULT '',
+        created_at   INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_self_journal_scope_time
+        ON self_journal(scope, created_at DESC);
+
+      -- P4: 版本化自我理解（融合 dsh-soul 经验编译 + Trial 试用期 + Rollback 回滚）
+      CREATE TABLE IF NOT EXISTS self_narratives (
+        id             TEXT PRIMARY KEY,                -- 如 self:comfort_style:v2
+        scope          TEXT NOT NULL DEFAULT 'general',
+        narrative_key  TEXT NOT NULL,                   -- 同一主题演进链标识，如 self:comfort_style
+        version        INTEGER NOT NULL,
+        parent_id      TEXT,                            -- 上一稳定版本 ID（支持一键无损回滚）
+        text           TEXT NOT NULL,                   -- 第一人称自我理解正文
+        rationale      TEXT NOT NULL DEFAULT '',        -- 为什么这次经历改变了我的理解
+        source_journal TEXT NOT NULL DEFAULT '',        -- 溯源的 self_journal ID
+        status         TEXT NOT NULL DEFAULT 'trial',   -- 'trial' | 'active' | 'superseded' | 'rolled_back'
+        trial_pos      INTEGER NOT NULL DEFAULT 0,      -- 试用期真实相处正向共鸣次数
+        trial_neg      INTEGER NOT NULL DEFAULT 0,      -- 试用期违和/纠偏次数
+        created_at     INTEGER NOT NULL,
+        updated_at     INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_self_narr_key_status
+        ON self_narratives(scope, narrative_key, status);
     `);
   }
 
@@ -432,6 +466,78 @@ export class TideMemStore {
         LIMIT ?
       `)
       .all(topicId, topicId, topicId, limit);
+  }
+
+  // ---- P4: Self Journal & Versioned Self Narratives ----
+  insertSelfJournal(row) {
+    this.db
+      .prepare(`
+        INSERT INTO self_journal (id, scope, entry_text, modality, linked_topic, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `)
+      .run(row.id, row.scope, row.entry_text, row.modality, row.linked_topic, row.created_at);
+  }
+
+  getSelfJournal(id) {
+    return this.db.prepare('SELECT * FROM self_journal WHERE id = ?').get(id) || null;
+  }
+
+  listRecentSelfJournals(scope = 'general', limit = 5) {
+    return this.db
+      .prepare('SELECT * FROM self_journal WHERE scope = ? ORDER BY created_at DESC LIMIT ?')
+      .all(scope, limit);
+  }
+
+  getSelfNarrative(id) {
+    return this.db.prepare('SELECT * FROM self_narratives WHERE id = ?').get(id) || null;
+  }
+
+  upsertSelfNarrative(row) {
+    this.db
+      .prepare(`
+        INSERT INTO self_narratives (
+          id, scope, narrative_key, version, parent_id, text, rationale,
+          source_journal, status, trial_pos, trial_neg, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          text = excluded.text,
+          rationale = excluded.rationale,
+          status = excluded.status,
+          trial_pos = excluded.trial_pos,
+          trial_neg = excluded.trial_neg,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        row.id,
+        row.scope,
+        row.narrative_key,
+        row.version,
+        row.parent_id,
+        row.text,
+        row.rationale,
+        row.source_journal,
+        row.status,
+        row.trial_pos,
+        row.trial_neg,
+        row.created_at,
+        row.updated_at
+      );
+  }
+
+  listSelfNarrativesByKey(scope, narrativeKey) {
+    return this.db
+      .prepare('SELECT * FROM self_narratives WHERE scope = ? AND narrative_key = ? ORDER BY version DESC')
+      .all(scope, narrativeKey);
+  }
+
+  listEffectiveSelfNarratives(scope = 'general') {
+    return this.db
+      .prepare(`
+        SELECT * FROM self_narratives
+        WHERE scope = ? AND status IN ('active', 'trial')
+        ORDER BY CASE status WHEN 'trial' THEN 0 ELSE 1 END, updated_at DESC
+      `)
+      .all(scope);
   }
 
   close() {

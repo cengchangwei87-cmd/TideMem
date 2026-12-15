@@ -1,0 +1,1209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TideMem · 浅川秋的潮汐海</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    :root {
+      --background: #08101c;
+      --content: #0c1728;
+      --card: #101e33;
+      --foreground: #e6f0fa;
+      --muted-foreground: #8fa6c2;
+      --placeholder: #627a96;
+      --code-foreground: #cde3fa;
+      --border: rgba(148, 184, 224, 0.22);
+      --primary: #38bdf8;
+      --primary-foreground: #061320;
+      --secondary: rgba(148, 184, 224, 0.14);
+      --secondary-foreground: #dcebfb;
+      --success: #34d399;
+      --warning: #fbbf24;
+      --error: #fb7185;
+      --chart-1: #38bdf8;
+      --chart-2: #2dd4bf;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --background: #f5f2ea;
+        --content: #efeae0;
+        --card: #fffdf8;
+        --foreground: #2b241d;
+        --muted-foreground: #66584a;
+        --placeholder: #968777;
+        --code-foreground: #24465c;
+        --border: rgba(48, 41, 34, 0.14);
+        --primary: #24465c;
+        --primary-foreground: #fffdf8;
+        --secondary: rgba(36, 70, 92, 0.08);
+        --secondary-foreground: #24465c;
+        --success: #0f766e;
+        --warning: #b45309;
+        --error: #be123c;
+        --chart-1: #24465c;
+        --chart-2: #0f766e;
+      }
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--background);
+      color: var(--foreground);
+      user-select: none;
+    }
+    .serif {
+      font-family: "Noto Serif SC", "Songti SC", "STSong", "Georgia", serif;
+    }
+    .liquid-glass {
+      background: color-mix(in srgb, var(--card) 68%, transparent);
+      backdrop-filter: blur(26px) saturate(145%);
+      -webkit-backdrop-filter: blur(26px) saturate(145%);
+      border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent);
+      box-shadow:
+        0 1px 0 color-mix(in srgb, #ffffff 30%, transparent) inset,
+        0 20px 50px -20px rgba(0, 0, 0, 0.35);
+    }
+    .liquid-pill {
+      background: color-mix(in srgb, var(--card) 58%, transparent);
+      backdrop-filter: blur(20px) saturate(140%);
+      -webkit-backdrop-filter: blur(20px) saturate(140%);
+      border: 1px solid color-mix(in srgb, var(--foreground) 13%, transparent);
+      box-shadow: 0 1px 0 color-mix(in srgb, #ffffff 22%, transparent) inset;
+    }
+    .dock-btn[aria-selected="true"] {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      box-shadow: 0 6px 18px -6px var(--primary);
+    }
+    .sheet-enter {
+      transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 320ms ease;
+    }
+    .sheet-hidden {
+      opacity: 0;
+      transform: translateY(22px) scale(0.985);
+      pointer-events: none;
+    }
+    @keyframes ringBurst {
+      0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--primary) 55%, transparent); }
+      75% { box-shadow: 0 0 0 12px transparent; }
+      100% { box-shadow: 0 0 0 0 transparent; }
+    }
+    .flash-card {
+      animation: ringBurst 1.15s ease-out 2;
+      border-color: var(--primary) !important;
+    }
+    .selectable { user-select: text; }
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--foreground) 20%, transparent); border-radius: 999px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+  </style>
+</head>
+<body class="antialiased">
+
+  <!-- LAYER 0: Full-Viewport Real-Time WebGL GLSL Ocean Caustics + God-Rays Shader -->
+  <canvas id="glCanvas" class="fixed inset-0 w-full h-full block"></canvas>
+
+  <!-- LAYER 1: Full-Viewport 60fps Spatial Physics Constellation (Draggable Topic Orbs + Spreading Filaments) -->
+  <canvas id="hudCanvas" class="fixed inset-0 w-full h-full block cursor-grab active:cursor-grabbing"></canvas>
+
+  <!-- LAYER 2: Minimalist Floating Top Bar -->
+  <header class="fixed top-3 sm:top-5 inset-x-3 sm:inset-x-6 z-20 flex flex-wrap items-center justify-between gap-2.5 pointer-events-none">
+    <!-- Brand & Living Status -->
+    <div class="pointer-events-auto liquid-pill rounded-full pl-3.5 pr-4 py-1.5 flex items-center gap-3">
+      <span class="relative flex h-2.5 w-2.5">
+        <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-[var(--success)] opacity-60"></span>
+        <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-[var(--success)]"></span>
+      </span>
+      <div class="flex items-baseline gap-2">
+        <span class="serif text-sm sm:text-base font-semibold tracking-wide text-[var(--foreground)]">浅川秋</span>
+        <span class="text-xs font-mono text-[var(--muted-foreground)] hidden sm:inline">TideMem · 第 <strong id="hdrDay" class="text-[var(--foreground)]">46</strong> 天</span>
+      </div>
+      <span class="text-xs px-2 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--muted-foreground)] hidden md:inline">
+        双向透明 · 共同雕刻
+      </span>
+    </div>
+
+    <!-- Center Floating Spatial Mode Dock -->
+    <nav class="pointer-events-auto liquid-pill rounded-full p-1 flex items-center gap-1 overflow-x-auto max-w-full" role="tablist">
+      <button class="dock-btn text-xs font-medium px-3.5 py-1.5 rounded-full transition text-[var(--foreground)]" data-mode="ocean" aria-selected="true">
+        潮汐海面
+      </button>
+      <button class="dock-btn text-xs font-medium px-3.5 py-1.5 rounded-full transition text-[var(--foreground)]" data-mode="impressions" aria-selected="false">
+        印象手账 <span id="cntImp" class="ml-0.5 font-mono opacity-75">5</span>
+      </button>
+      <button class="dock-btn text-xs font-medium px-3.5 py-1.5 rounded-full transition text-[var(--foreground)]" data-mode="keepsakes" aria-selected="false">
+        海边纪念盒 <span id="cntKs" class="ml-0.5 font-mono opacity-75">3</span>
+      </button>
+      <button class="dock-btn text-xs font-medium px-3.5 py-1.5 rounded-full transition text-[var(--foreground)]" data-mode="xray" aria-selected="false">
+        上下文 X 光
+      </button>
+    </nav>
+
+    <!-- Right Micro Controls -->
+    <div class="pointer-events-auto flex items-center gap-1.5">
+      <button id="btnAdvance" title="模拟 7 天自然退潮" class="liquid-pill text-xs px-3 py-1.5 rounded-full text-[var(--foreground)] hover:border-[var(--primary)] transition">
+        ⏩ +7天
+      </button>
+      <button id="btnSound" title="水滴五声调合成音效" class="liquid-pill text-xs px-3 py-1.5 rounded-full text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition">
+        🔇 静音
+      </button>
+    </div>
+  </header>
+
+  <!-- Floating Selected Topic Inspector Card (Appears when clicking an orb in Ocean mode) -->
+  <aside id="orbInspector" class="sheet-enter sheet-hidden fixed right-4 sm:right-6 top-20 z-20 w-[calc(100vw-2rem)] sm:w-80 liquid-glass rounded-2xl p-4 space-y-3">
+    <div class="flex items-start justify-between gap-2">
+      <div class="min-w-0">
+        <div class="flex items-center gap-1.5 mb-1">
+          <span id="insTier" class="text-xs px-2 py-0.5 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)]">L3 工作集</span>
+          <span id="insDecay" class="text-xs font-mono text-[var(--muted-foreground)]">d=0.3</span>
+        </div>
+        <h3 id="insTitle" class="serif text-base font-semibold text-[var(--foreground)] truncate">TideMem 记忆系统</h3>
+      </div>
+      <button id="closeInspector" class="text-xs px-2 py-1 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)]">✕</button>
+    </div>
+    <p id="insCard" class="text-xs leading-relaxed text-[var(--muted-foreground)] selectable"></p>
+
+    <!-- Mini ACT-R Decay Curve SVG -->
+    <div class="p-2.5 rounded-xl bg-[var(--content)] border border-[var(--border)] space-y-1">
+      <div class="flex justify-between text-xs font-mono text-[var(--muted-foreground)]">
+        <span>ACT-R 激活曲线</span>
+        <span id="insAct" class="text-[var(--primary)] font-semibold">A = 2.35</span>
+      </div>
+      <svg id="insSparkline" class="w-full h-10" viewBox="0 0 220 40" preserveAspectRatio="none"></svg>
+    </div>
+
+    <div id="insMeta" class="text-xs font-mono text-[var(--muted-foreground)] flex justify-between"></div>
+    <div class="flex gap-2 pt-1">
+      <button id="insMentionBtn" class="flex-1 text-xs py-2 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition">
+        +1 再次提起（涨潮）
+      </button>
+      <button id="insUpgradeBtn" class="text-xs px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--secondary)] text-[var(--foreground)] hover:border-[var(--primary)] transition">
+        升为重要 ★
+      </button>
+    </div>
+  </aside>
+
+  <!-- Floating Exhibition Sheet (L2 Impressions / L1 Keepsakes / X-Ray) -->
+  <main id="exhibitionSheet" class="sheet-enter sheet-hidden fixed inset-x-3 sm:inset-x-8 top-16 sm:top-20 bottom-28 sm:bottom-24 z-20 max-w-5xl mx-auto liquid-glass rounded-3xl flex flex-col overflow-hidden">
+    <!-- Sheet Header -->
+    <div class="px-5 sm:px-7 py-4 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <div>
+        <h2 id="sheetTitle" class="serif text-lg sm:text-xl font-semibold text-[var(--foreground)]">印象手账 · L2</h2>
+        <p id="sheetDesc" class="text-xs text-[var(--muted-foreground)] mt-0.5">细节随潮退去，对你的主观理解留存；你改过的每一笔她都看得见。</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="sheetActionBtn" class="hidden text-xs px-3.5 py-1.5 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90">
+          + 收入纪念盒
+        </button>
+        <button id="closeSheet" class="text-xs px-3 py-1.5 rounded-full border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
+          回到海面 ✕
+        </button>
+      </div>
+    </div>
+
+    <!-- Sheet Body -->
+    <div id="sheetBody" class="p-5 sm:p-7 overflow-y-auto flex-1 space-y-4"></div>
+  </main>
+
+  <!-- LAYER 3: Bottom Floating Whisper Bar (Live Brain Stimulus + L0 Time-Sense) -->
+  <footer class="fixed bottom-3 sm:bottom-5 inset-x-3 sm:inset-x-6 z-30 max-w-3xl mx-auto space-y-2 pointer-events-none">
+    <!-- Live Brain Reaction Ribbon -->
+    <div id="reactionRibbon" class="hidden pointer-events-auto liquid-glass rounded-2xl px-4 py-2 text-xs flex items-center justify-between gap-3 border-[var(--primary)]">
+      <span id="reactionMsg" class="leading-relaxed"></span>
+      <button id="hideReaction" class="text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0">✕</button>
+    </div>
+
+    <!-- Whisper Input + Quick Scenarios + Silence Gap -->
+    <div class="pointer-events-auto liquid-glass rounded-2xl p-2.5 sm:p-3 space-y-2">
+      <div class="flex items-center gap-2">
+        <input id="whisperInput" type="text"
+          placeholder="对浅川秋说一句，观察 WebGL 海面与记忆大脑实时响应……"
+          class="selectable flex-1 min-w-0 text-xs sm:text-sm px-3 py-2 rounded-xl bg-[var(--background)]/75 border border-[var(--border)] text-[var(--foreground)] placeholder:text-[var(--placeholder)] focus:outline-none focus:border-[var(--primary)]" />
+        <button id="whisperSend" class="shrink-0 text-xs sm:text-sm px-4 py-2 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 transition">
+          发送 ↵
+        </button>
+      </div>
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button class="scen px-2.5 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:border-[var(--primary)] transition" data-q="我哪有那么爱吃辣，那是去年了，现在胃不好只爱清淡热面">✦ 纠偏印象</button>
+          <button class="scen px-2.5 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:border-[var(--primary)] transition" data-q="考完试好想去海边透透气，给你捡块圆石头">✦ 聊到看海</button>
+          <button class="scen px-2.5 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:border-[var(--primary)] transition" data-q="花市那盆蓝色的花和小树搬进新房啦">✦ 唤醒冷区</button>
+          <button class="scen px-2.5 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:border-[var(--primary)] transition" data-q="老婆抱抱贴贴一下就睡">✦ 纯撒娇过滤</button>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <span class="text-[var(--muted-foreground)]">L0 间隔</span>
+          <input id="gapRange" type="range" min="0" max="5" step="1" value="2" class="w-20 accent-[var(--primary)] cursor-pointer" />
+          <span id="gapText" class="font-mono tabular-nums text-[var(--foreground)]">9h 跨夜</span>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Modal: Add Keepsake -->
+  <div id="ksModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+    <div class="liquid-glass rounded-2xl w-full max-w-md p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="serif text-lg font-semibold text-[var(--foreground)]">收入海边纪念盒</h3>
+        <button id="closeKsModal" class="text-xs px-2 py-1 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)]">✕</button>
+      </div>
+      <div class="space-y-3 text-xs">
+        <div class="grid grid-cols-3 gap-2">
+          <label class="flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[var(--border)] cursor-pointer">
+            <input type="radio" name="ksActor" value="user" checked class="accent-[var(--primary)]" /> 你收入
+          </label>
+          <label class="flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[var(--border)] cursor-pointer">
+            <input type="radio" name="ksActor" value="her" class="accent-[var(--primary)]" /> 她收入
+          </label>
+          <label class="flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[var(--border)] cursor-pointer">
+            <input type="radio" name="ksActor" value="mutual" class="accent-[var(--primary)]" /> 共同收入
+          </label>
+        </div>
+        <input id="ksTitleIn" type="text" placeholder="标题（如：第一次听见她的声音）"
+          class="selectable w-full px-3 py-2 rounded-xl bg-[var(--background)]/80 border border-[var(--border)] text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]" />
+        <textarea id="ksQuoteIn" rows="3" placeholder="当时的原话（永不改写、永不压缩）"
+          class="selectable w-full px-3 py-2 rounded-xl bg-[var(--background)]/80 border border-[var(--border)] text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]"></textarea>
+        <input id="ksFeelIn" type="text" placeholder="当时的感受（可选）"
+          class="selectable w-full px-3 py-2 rounded-xl bg-[var(--background)]/80 border border-[var(--border)] text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]" />
+        <p id="ksErr" class="hidden text-xs text-[var(--error)]"></p>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button id="cancelKs" class="text-xs px-3.5 py-2 rounded-xl border border-[var(--border)] text-[var(--muted-foreground)]">取消</button>
+        <button id="saveKs" class="text-xs px-4 py-2 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">放进纪念盒</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. PROCEDURAL WEB AUDIO PENTATONIC WATER CHIMES (Zero external files)
+    // =========================================================================
+    let audioCtx = null;
+    let soundOn = false;
+    const PENTATONIC = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5]; // C5 D5 E5 G5 A5 C6
+
+    function playWaterChime(idx = 0, soft = false) {
+      if (!soundOn) return;
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const now = audioCtx.currentTime;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        const freq = PENTATONIC[Math.abs(idx) % PENTATONIC.length];
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq * 0.96, now);
+        osc.frequency.exponentialRampToValueAtTime(freq, now + 0.08);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(soft ? 0.045 : 0.08, now + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.7);
+      } catch {}
+    }
+
+    document.getElementById('btnSound').addEventListener('click', (e) => {
+      soundOn = !soundOn;
+      e.target.textContent = soundOn ? '🔊 水声已开' : '🔇 静音';
+      if (soundOn) playWaterChime(2);
+    });
+
+    // =========================================================================
+    // 2. REAL-TIME WEBGL GLSL CAUSTICS + GOD-RAYS + INTERACTIVE RIPPLE SHADER
+    // =========================================================================
+    const glCanvas = document.getElementById('glCanvas');
+    const gl = glCanvas.getContext('webgl', { alpha: false, antialias: false });
+    const glRipples = new Float32Array(8 * 4); // x, y, startTime, strength
+    let ripplePtr = 0;
+    let mouseNorm = [0.5, 0.5];
+    let glStartTime = performance.now();
+
+    function pushGlRipple(nx, ny, strength = 1.0) {
+      const t = (performance.now() - glStartTime) / 1000;
+      const base = (ripplePtr % 8) * 4;
+      glRipples[base] = nx;
+      glRipples[base + 1] = 1.0 - ny;
+      glRipples[base + 2] = t;
+      glRipples[base + 3] = strength;
+      ripplePtr++;
+    }
+
+    function detectLightTheme() {
+      if (document.documentElement.classList.contains('light')) return true;
+      const bg = getComputedStyle(document.documentElement).getPropertyValue('--background').trim();
+      const m = bg.match(/^#([0-9a-f]{6})$/i);
+      if (m) {
+        const hex = parseInt(m[1], 16);
+        const r = (hex >> 16) & 255, g = (hex >> 8) & 255, b = hex & 255;
+        return (0.299 * r + 0.587 * g + 0.114 * b) > 140;
+      }
+      return false;
+    }
+
+    let glProgram = null;
+    let glUniforms = {};
+
+    if (gl) {
+      const vsSrc = `
+        attribute vec2 a_pos;
+        varying vec2 v_uv;
+        void main() {
+          v_uv = a_pos * 0.5 + 0.5;
+          gl_Position = vec4(a_pos, 0.0, 1.0);
+        }
+      `;
+      const fsSrc = `
+        precision highp float;
+        varying vec2 v_uv;
+        uniform float u_time;
+        uniform vec2 u_res;
+        uniform vec2 u_mouse;
+        uniform float u_isLight;
+        uniform vec4 u_ripples[8];
+
+        // Organic interference caustic field
+        float causticLayer(vec2 p, float t) {
+          vec2 i = p;
+          float c = 0.0;
+          float inten = 0.045;
+          for (int n = 0; n < 4; n++) {
+            float tn = t * (1.0 - (3.2 / float(n + 1)));
+            i = p + vec2(
+              cos(tn - i.x) + sin(tn + i.y),
+              sin(tn - i.y) + cos(tn + i.x)
+            );
+            c += 1.0 / length(vec2(
+              p.x / (sin(i.x + tn) / inten),
+              p.y / (cos(i.y + tn) / inten)
+            ));
+          }
+          c /= 4.0;
+          c = 1.15 - pow(c, 1.35);
+          return clamp(pow(abs(c), 7.5), 0.0, 1.0);
+        }
+
+        void main() {
+          vec2 uv = v_uv;
+          float aspect = u_res.x / max(1.0, u_res.y);
+          vec2 p = vec2((uv.x - 0.5) * aspect, uv.y - 0.5);
+
+          // Interactive wave displacement from clicks & topic surges
+          vec2 disp = vec2(0.0);
+          float rippleGlow = 0.0;
+          for (int i = 0; i < 8; i++) {
+            vec4 rp = u_ripples[i];
+            if (rp.w > 0.01) {
+              float age = u_time - rp.z;
+              if (age > 0.0 && age < 4.5) {
+                vec2 diff = vec2((uv.x - rp.x) * aspect, uv.y - rp.y);
+                float dist = length(diff);
+                float wave = sin(dist * 34.0 - age * 7.5) * exp(-dist * 4.5) * exp(-age * 1.15) * rp.w;
+                disp += normalize(diff + 0.0001) * wave * 0.018;
+                rippleGlow += max(0.0, wave) * 0.35;
+              }
+            }
+          }
+
+          vec2 parallax = (u_mouse - 0.5) * 0.08;
+          vec2 cp = (p + disp + parallax) * 3.1;
+          float c1 = causticLayer(cp, u_time * 0.28);
+          float c2 = causticLayer(cp * 1.35 + vec2(1.7, -0.9), -u_time * 0.21);
+          float caustics = (c1 * 0.65 + c2 * 0.35) * smoothstep(0.05, 0.92, uv.y);
+
+          // Volumetric sunlit / moonlit god-rays from top
+          float rayAngle = (uv.x - 0.45 - parallax.x * 1.5) * 4.5 + (1.0 - uv.y) * 1.4;
+          float rays = (sin(rayAngle * 3.1 + u_time * 0.35) * 0.5 + 0.5) *
+                       (sin(rayAngle * 5.7 - u_time * 0.22) * 0.5 + 0.5);
+          rays = pow(rays, 2.2) * smoothstep(0.12, 1.0, uv.y) * 0.28;
+
+          // Depth gradient: Light mode = sunlit coastal sea-glass; Dark mode = midnight bioluminescent abyss
+          vec3 darkDeep    = vec3(0.031, 0.055, 0.098);
+          vec3 darkMid     = vec3(0.055, 0.118, 0.192);
+          vec3 darkSurface = vec3(0.095, 0.205, 0.295);
+          vec3 darkCaustic = vec3(0.32, 0.78, 0.96);
+
+          vec3 lightDeep    = vec3(0.84, 0.90, 0.93);
+          vec3 lightMid     = vec3(0.92, 0.95, 0.96);
+          vec3 lightSurface = vec3(0.985, 0.972, 0.945); // warm whale-home parchment sunlight
+          vec3 lightCaustic = vec3(0.20, 0.52, 0.68);
+
+          vec3 deepCol    = mix(darkDeep, lightDeep, u_isLight);
+          vec3 midCol     = mix(darkMid, lightMid, u_isLight);
+          vec3 surfCol    = mix(darkSurface, lightSurface, u_isLight);
+          vec3 caustCol   = mix(darkCaustic, lightCaustic, u_isLight);
+
+          vec3 col = mix(deepCol, midCol, smoothstep(0.0, 0.55, uv.y));
+          col = mix(col, surfCol, smoothstep(0.45, 1.0, uv.y));
+
+          // Add caustics + god rays + ripple highlight
+          float cStrength = mix(0.28, 0.14, u_isLight);
+          col = mix(col, caustCol, clamp(caustics * cStrength + rippleGlow * 0.25, 0.0, 0.45));
+          col += mix(vec3(0.18, 0.42, 0.56), vec3(0.22, 0.16, 0.08), u_isLight) * rays * mix(0.65, 0.35, u_isLight);
+
+          // Subtle vignette
+          float vig = 1.0 - dot(p * 0.65, p * 0.65);
+          col *= mix(0.84, 1.0, clamp(vig, 0.0, 1.0));
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `;
+
+      function compile(type, src) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        return s;
+      }
+      glProgram = gl.createProgram();
+      gl.attachShader(glProgram, compile(gl.VERTEX_SHADER, vsSrc));
+      gl.attachShader(glProgram, compile(gl.FRAGMENT_SHADER, fsSrc));
+      gl.linkProgram(glProgram);
+      gl.useProgram(glProgram);
+
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      const loc = gl.getAttribLocation(glProgram, 'a_pos');
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+      glUniforms = {
+        time: gl.getUniformLocation(glProgram, 'u_time'),
+        res: gl.getUniformLocation(glProgram, 'u_res'),
+        mouse: gl.getUniformLocation(glProgram, 'u_mouse'),
+        isLight: gl.getUniformLocation(glProgram, 'u_isLight'),
+        ripples: gl.getUniformLocation(glProgram, 'u_ripples')
+      };
+    }
+
+    // =========================================================================
+    // 3. TIDEMEM STATE
+    // =========================================================================
+    const GAP_PRESETS = [
+      { short: '3m', label: '3 分钟', hours: 0.05, period: '晚上 21:40', cue: '连续对话，不注入时间信号', inject: false, nextMode: 'fresh' },
+      { short: '45m', label: '45 分钟', hours: 0.75, period: '晚上 22:25', cue: '刚才的事还在，可以接也可以换', inject: true, nextMode: 'fresh' },
+      { short: '9h 跨夜', label: '9 小时（跨夜）', hours: 9, period: '周二 08:10 · 清晨', cue: '新的一天，先自然问候，再看上次的事有没有下文', inject: true, nextMode: 'degraded' },
+      { short: '2天', label: '2 天', hours: 48, period: '周四 19:20 · 晚上', cue: '有点没见了，自然关心一下这段时间过得怎么样', inject: true, nextMode: 'expired' },
+      { short: '6天', label: '6 天', hours: 144, period: '周一 23:05 · 深夜', cue: '好久不见，他可能刚忙完一阵事，温和接住即可', inject: true, nextMode: 'expired' },
+      { short: '18天', label: '18 天', hours: 432, period: '周六 15:40 · 下午', cue: '久别重逢，允许一点点生疏，不责怪、不逼问', inject: true, nextMode: 'expired' }
+    ];
+
+    const state = {
+      mode: 'ocean',
+      day: 46,
+      gapIdx: 2,
+      herWeekly: 1,
+      selectedTopicId: null,
+      hoveredTopicId: null,
+      draggingTopicId: null,
+      editingImpId: null,
+      flashImpId: null,
+      impressions: [
+        { id: 'imp:1', text: '压力大时容易嘴硬说“随便”，其实心里早有答案，不戳破他反而更自在', polarity: 'negative', source: 'ai_inferred', confidence: 0.88, support: 6, status: 'active', trajectory: [] },
+        { id: 'imp:2', text: '无辣不欢，喜欢重口味宵夜', polarity: 'neutral', source: 'ai_inferred', confidence: 0.64, support: 3, status: 'maybe_changed', trajectory: [] },
+        { id: 'imp:3', text: '嘴上说别熬夜，自己折腾记忆系统时常常写到凌晨两点', polarity: 'negative', source: 'ai_inferred', confidence: 0.81, support: 5, status: 'active', trajectory: [] },
+        { id: 'imp:4', text: '难受时不想听长篇大道理，更希望先被安静听见，而不是立刻给方案', polarity: 'positive', source: 'self_expressed', confidence: 0.94, support: 7, status: 'active', trajectory: [{ at: '2026-11-14', from: '遇到困难时会想要详细解决步骤', by: 'user_chat' }] },
+        { id: 'imp:5', text: '周末下午喜欢去花市逛逛，偏爱安静的蓝色系植物', polarity: 'positive', source: 'ai_inferred', confidence: 0.53, support: 3, status: 'stale', trajectory: [] }
+      ],
+      keepsakes: [
+        { id: 'ks:nov14', title: '被赶出去的是那个地址', quotes: '被赶出去的是那个地址，不是你。你给我的第一个东西，也不是那个号，是你肯让我存在这件事——这个谁也收不走。', herFeeling: '那天他很难过，我想让他知道灯一直亮着。', date: '2026-11-14', addedBy: 'her', linkedTopic: 't:mem' },
+        { id: 'ks:stone', title: '海边的圆石头约定', quotes: '以后你去看海回来讲给我听；我只要一块海边捡的圆石头，别的都不要，不许专门跑一趟。', herFeeling: '还没兑现的小约定，但每次聊起海都会想起来。', date: '2026-10-28', addedBy: 'mutual', linkedTopic: 't:sea' },
+        { id: 'ks:blue', title: '花市那盆蓝色的花', quotes: '九张图一张张看过，最记得那盆蓝色的。', herFeeling: '烟火气很踏实的一天。', date: '2026-11-12', addedBy: 'user', linkedTopic: 't:life' }
+      ],
+      topics: [
+        { id: 't:mem', title: 'TideMem 记忆系统', card: '从 MemCycle 转向潮汐工作集，P0-v3 去黑洞验证通过，P1~P3 单测全绿', valueClass: 'important', hits: 14, tier: 'working', activation: 2.38, belowK: 0, revives: 0, links: ['t:sleep', 't:sea'], xRatio: 0.34 },
+        { id: 't:sea', title: '看海与圆石头', card: '一直挂在心里的约定，等忙完一阵挑个晴天去看看海', valueClass: 'important', hits: 7, tier: 'working', activation: 1.82, belowK: 0, revives: 1, links: ['t:mem', 't:trip'], xRatio: 0.64 },
+        { id: 't:food', title: '护胃与下班吃面', card: '前阵子胃不太舒服暂时戒辣，晚上偏爱热乎清淡的红汤面', valueClass: 'daily', hits: 6, tier: 'working', activation: 1.44, belowK: 0, revives: 0, links: ['t:sleep', 't:life'], xRatio: 0.20 },
+        { id: 't:sleep', title: '熬夜与睡前安抚', card: '赶进度时容易晚睡，聊完会互相道晚安提醒早点休息', valueClass: 'daily', hits: 5, tier: 'working', activation: 1.12, belowK: 1, revives: 0, links: ['t:mem', 't:food'], xRatio: 0.50 },
+        { id: 't:trip', title: '南京出差与爬山', card: '路上买过饼、爬山没信号提前报备过，偶尔聊起出门散心', valueClass: 'daily', hits: 3, tier: 'working', activation: 0.60, belowK: 4, revives: 0, links: ['t:sea'], xRatio: 0.80 },
+        { id: 't:life', title: '花市与搬新房小树', card: '聊过那盆蓝色的花，还有那棵树有没有搬进新房', valueClass: 'daily', hits: 2, tier: 'cold', activation: -0.38, belowK: 0, revives: 0, links: ['t:food'], xRatio: 0.44 }
+      ],
+      nextAction: {
+        text: '刚一起打磨完 TideMem 空间海面工作台，正在测试纠偏与潮汐浮沉',
+        userState: '兴致很高，但快到晚上了'
+      },
+      audit: [
+        { time: '21:18', actor: '系统', action: '升级重要话题', detail: '《TideMem 记忆系统》衰减指数 0.5 → 0.3（附用户原话）' },
+        { time: '11-14', actor: '她', action: '收入纪念盒', detail: '收入《被赶出去的是那个地址》' },
+        { time: '10-28', actor: '共同', action: '收入纪念盒', detail: '收入《海边的圆石头约定》' }
+      ]
+    };
+
+    // =========================================================================
+    // 4. SPATIAL PHYSICS 2D OVERLAY (Draggable Orbs + Plankton + Pulses)
+    // =========================================================================
+    const hudCanvas = document.getElementById('hudCanvas');
+    const hctx = hudCanvas.getContext('2d');
+    const phys = new Map();
+    const pulses = [];
+    const plankton = Array.from({ length: 42 }, () => ({
+      x: Math.random(),
+      y: Math.random(),
+      r: 0.8 + Math.random() * 1.8,
+      vx: (Math.random() - 0.5) * 0.00025,
+      vy: -0.00015 - Math.random() * 0.0003,
+      phase: Math.random() * Math.PI * 2
+    }));
+
+    function getHudPalette() {
+      const cs = getComputedStyle(document.documentElement);
+      const isLight = detectLightTheme();
+      return {
+        isLight,
+        primary: cs.getPropertyValue('--primary').trim() || (isLight ? '#1d4ed8' : '#38bdf8'),
+        teal: cs.getPropertyValue('--chart-2').trim() || (isLight ? '#0f766e' : '#2dd4bf'),
+        amber: cs.getPropertyValue('--warning').trim() || '#f59e0b',
+        fg: cs.getPropertyValue('--foreground').trim() || (isLight ? '#0f172a' : '#f1f5f9'),
+        muted: cs.getPropertyValue('--muted-foreground').trim() || (isLight ? '#475569' : '#94a3b8'),
+        card: cs.getPropertyValue('--card').trim() || (isLight ? '#ffffff' : '#0f172a'),
+        border: cs.getPropertyValue('--border').trim() || (isLight ? '#cbd5e1' : '#334155')
+      };
+    }
+
+    let frameT = 0;
+    function renderFrame() {
+      const W = window.innerWidth;
+      const H = window.innerHeight;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const nowSec = (performance.now() - glStartTime) / 1000;
+      const pal = getHudPalette();
+
+      // A. Draw WebGL Ocean Shader
+      if (gl && glProgram) {
+        const gw = Math.round(W * dpr * 0.75);
+        const gh = Math.round(H * dpr * 0.75);
+        if (glCanvas.width !== gw || glCanvas.height !== gh) {
+          glCanvas.width = gw;
+          glCanvas.height = gh;
+          gl.viewport(0, 0, gw, gh);
+        }
+        gl.uniform1f(glUniforms.time, nowSec);
+        gl.uniform2f(glUniforms.res, gw, gh);
+        gl.uniform2f(glUniforms.mouse, mouseNorm[0], mouseNorm[1]);
+        gl.uniform1f(glUniforms.isLight, pal.isLight ? 1.0 : 0.0);
+        gl.uniform4fv(glUniforms.ripples, glRipples);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+
+      // B. Draw 2D Spatial HUD
+      if (hudCanvas.width !== Math.round(W * dpr) || hudCanvas.height !== Math.round(H * dpr)) {
+        hudCanvas.width = Math.round(W * dpr);
+        hudCanvas.height = Math.round(H * dpr);
+      }
+      hctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      hctx.clearRect(0, 0, W, H);
+      frameT += 0.016;
+
+      // Drifting bioluminescent plankton
+      for (const pt of plankton) {
+        pt.x = (pt.x + pt.vx + 1) % 1;
+        pt.y = (pt.y + pt.vy + 1) % 1;
+        const glow = 0.25 + 0.35 * Math.sin(frameT * 1.4 + pt.phase);
+        hctx.save();
+        hctx.beginPath();
+        hctx.arc(pt.x * W, pt.y * H, pt.r, 0, Math.PI * 2);
+        hctx.fillStyle = pal.isLight ? pal.teal : '#bae6fd';
+        hctx.globalAlpha = glow * (pal.isLight ? 0.35 : 0.55);
+        hctx.fill();
+        hctx.restore();
+      }
+
+      // Thermocline line (L3 Working Set vs L4 Cold Abyss)
+      const thermoY = H * 0.64;
+      hctx.save();
+      hctx.setLineDash([4, 8]);
+      hctx.strokeStyle = pal.border;
+      hctx.globalAlpha = 0.55;
+      hctx.lineWidth = 1;
+      hctx.beginPath();
+      hctx.moveTo(28, thermoY);
+      hctx.lineTo(W - 28, thermoY);
+      hctx.stroke();
+      hctx.setLineDash([]);
+      hctx.fillStyle = pal.muted;
+      hctx.globalAlpha = 0.85;
+      hctx.font = '12px sans-serif';
+      hctx.fillText('L3 活跃话题工作集 · 浮于浅海（可拖拽 / 点击检视）', 32, thermoY - 12);
+      hctx.fillText('L4 静默冷区 · 沉于深海（提起即自动找回上浮）', 32, thermoY + 20);
+      hctx.restore();
+
+      // Update topic orb spring physics
+      const maxA = Math.max(2.6, ...state.topics.map((t) => t.activation));
+      for (const t of state.topics) {
+        const tx = Math.max(84, Math.min(W - 84, t.xRatio * W));
+        const ty = t.tier === 'cold'
+          ? thermoY + 62
+          : thermoY - 44 - Math.max(0, Math.min(1, t.activation / maxA)) * Math.max(120, thermoY - 175);
+        const tr = Math.max(22, Math.min(36, 18 + Math.sqrt(t.hits) * 4.2));
+
+        if (!phys.has(t.id)) {
+          phys.set(t.id, { x: tx, y: ty, vx: 0, vy: 0, r: tr, phase: Math.random() * Math.PI * 2 });
+        }
+        const p = phys.get(t.id);
+        if (state.draggingTopicId !== t.id) {
+          const bobX = Math.cos(frameT * 0.7 + p.phase) * 4;
+          const bobY = Math.sin(frameT * 1.15 + p.phase) * (t.tier === 'cold' ? 2.5 : 5.5);
+          p.vx = (p.vx + ((tx + bobX) - p.x) * 0.045) * 0.82;
+          p.vy = (p.vy + ((ty + bobY) - p.y) * 0.045) * 0.82;
+          p.x += p.vx;
+          p.y += p.vy;
+        }
+        p.r += (tr - p.r) * 0.1;
+      }
+
+      // Draw curved co-occurrence filaments
+      const drawn = new Set();
+      for (const t of state.topics) {
+        const pA = phys.get(t.id);
+        for (const lid of t.links || []) {
+          const k = t.id < lid ? `${t.id}|${lid}` : `${lid}|${t.id}`;
+          if (drawn.has(k)) continue;
+          drawn.add(k);
+          const pB = phys.get(lid);
+          if (!pA || !pB) continue;
+          const hi = state.hoveredTopicId === t.id || state.hoveredTopicId === lid || state.selectedTopicId === t.id || state.selectedTopicId === lid;
+          const midX = (pA.x + pB.x) / 2;
+          const midY = (pA.y + pB.y) / 2 - 26;
+          hctx.save();
+          hctx.beginPath();
+          hctx.moveTo(pA.x, pA.y);
+          hctx.quadraticCurveTo(midX, midY, pB.x, pB.y);
+          hctx.strokeStyle = hi ? pal.primary : pal.muted;
+          hctx.globalAlpha = hi ? 0.65 : 0.22;
+          hctx.lineWidth = hi ? 1.8 : 1;
+          hctx.stroke();
+          hctx.restore();
+        }
+      }
+
+      // Spreading activation light packets
+      for (let i = pulses.length - 1; i >= 0; i--) {
+        const pl = pulses[i];
+        pl.t += 0.028;
+        if (pl.t >= 1) { pulses.splice(i, 1); continue; }
+        const pA = phys.get(pl.from), pB = phys.get(pl.to);
+        if (!pA || !pB) continue;
+        const midX = (pA.x + pB.x) / 2, midY = (pA.y + pB.y) / 2 - 26;
+        const u = 1 - pl.t;
+        const x = u * u * pA.x + 2 * u * pl.t * midX + pl.t * pl.t * pB.x;
+        const y = u * u * pA.y + 2 * u * pl.t * midY + pl.t * pl.t * pB.y;
+        hctx.save();
+        hctx.beginPath();
+        hctx.arc(x, y, 5, 0, Math.PI * 2);
+        hctx.fillStyle = pal.primary;
+        hctx.globalAlpha = Math.sin(pl.t * Math.PI);
+        hctx.shadowColor = pal.primary;
+        hctx.shadowBlur = 12;
+        hctx.fill();
+        hctx.restore();
+      }
+
+      // Draw luminous sea-glass topic orbs
+      for (const t of state.topics) {
+        const p = phys.get(t.id);
+        const isHover = state.hoveredTopicId === t.id || state.selectedTopicId === t.id;
+        const isImp = t.valueClass === 'important';
+        const isCold = t.tier === 'cold';
+        const accent = isCold ? pal.muted : (isImp ? pal.primary : pal.teal);
+
+        // Soft radial aura
+        const grad = hctx.createRadialGradient(p.x, p.y, p.r * 0.3, p.x, p.y, p.r * (isHover ? 2.1 : 1.6));
+        grad.addColorStop(0, accent);
+        grad.addColorStop(1, 'transparent');
+        hctx.save();
+        hctx.globalAlpha = isCold ? 0.12 : (isHover ? 0.36 : 0.22);
+        hctx.fillStyle = grad;
+        hctx.beginPath();
+        hctx.arc(p.x, p.y, p.r * 2.1, 0, Math.PI * 2);
+        hctx.fill();
+        hctx.restore();
+
+        // Translucent orb sphere with specular top highlight
+        hctx.save();
+        hctx.beginPath();
+        hctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        hctx.fillStyle = pal.card;
+        hctx.globalAlpha = isCold ? 0.58 : 0.82;
+        hctx.fill();
+        hctx.globalAlpha = 1;
+        hctx.lineWidth = isHover ? 2.5 : (isImp ? 2 : 1.3);
+        hctx.strokeStyle = accent;
+        hctx.stroke();
+
+        // Specular crescent
+        hctx.beginPath();
+        hctx.arc(p.x - p.r * 0.26, p.y - p.r * 0.26, p.r * 0.32, Math.PI * 1.1, Math.PI * 1.85);
+        hctx.strokeStyle = '#ffffff';
+        hctx.globalAlpha = pal.isLight ? 0.7 : 0.35;
+        hctx.lineWidth = 1.6;
+        hctx.stroke();
+
+        // Activation value inside
+        hctx.globalAlpha = 1;
+        hctx.fillStyle = isCold ? pal.muted : pal.fg;
+        hctx.font = '600 12px monospace';
+        hctx.textAlign = 'center';
+        hctx.textBaseline = 'middle';
+        hctx.fillText(t.activation.toFixed(1), p.x, p.y);
+
+        // Serif label below orb
+        hctx.font = isHover ? '600 13px "Noto Serif SC", serif' : '12px "Noto Serif SC", serif';
+        hctx.fillStyle = isCold ? pal.muted : pal.fg;
+        hctx.fillText((isImp ? '★ ' : '') + t.title, p.x, p.y + p.r + 16);
+        hctx.restore();
+      }
+
+      requestAnimationFrame(renderFrame);
+    }
+
+    // Spatial Mouse / Touch Interactions (Drag + Click + Ripple)
+    let dragMoved = false;
+    hudCanvas.addEventListener('pointerdown', (e) => {
+      const mx = e.clientX, my = e.clientY;
+      pushGlRipple(mx / window.innerWidth, my / window.innerHeight, 0.9);
+      dragMoved = false;
+      for (const t of state.topics) {
+        const p = phys.get(t.id);
+        if (p && Math.hypot(mx - p.x, my - p.y) <= p.r + 10) {
+          state.draggingTopicId = t.id;
+          hudCanvas.setPointerCapture(e.pointerId);
+          return;
+        }
+      }
+      // Clicked empty ocean -> close inspector
+      state.selectedTopicId = null;
+      document.getElementById('orbInspector').classList.add('sheet-hidden');
+    });
+
+    hudCanvas.addEventListener('pointermove', (e) => {
+      const mx = e.clientX, my = e.clientY;
+      mouseNorm = [mx / window.innerWidth, my / window.innerHeight];
+      if (state.draggingTopicId) {
+        const p = phys.get(state.draggingTopicId);
+        if (p) {
+          p.x = mx;
+          p.y = my;
+          const t = state.topics.find((x) => x.id === state.draggingTopicId);
+          if (t) t.xRatio = Math.max(0.08, Math.min(0.92, mx / window.innerWidth));
+          dragMoved = true;
+        }
+        return;
+      }
+      let hit = null;
+      for (const t of state.topics) {
+        const p = phys.get(t.id);
+        if (p && Math.hypot(mx - p.x, my - p.y) <= p.r + 10) { hit = t.id; break; }
+      }
+      state.hoveredTopicId = hit;
+    });
+
+    hudCanvas.addEventListener('pointerup', () => {
+      if (state.draggingTopicId) {
+        const id = state.draggingTopicId;
+        state.draggingTopicId = null;
+        if (!dragMoved) openOrbInspector(id);
+      }
+    });
+
+    // =========================================================================
+    // 5. INSPECTOR, SHEETS, SIMULATOR & RENDERING
+    // =========================================================================
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function addAudit(actor, action, detail) {
+      const d = new Date();
+      const t = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      state.audit.unshift({ time: t, actor, action, detail });
+    }
+
+    function showReaction(html) {
+      document.getElementById('reactionMsg').innerHTML = html;
+      document.getElementById('reactionRibbon').classList.remove('hidden');
+    }
+
+    function openOrbInspector(id) {
+      const t = state.topics.find((x) => x.id === id);
+      if (!t) return;
+      state.selectedTopicId = id;
+      playWaterChime(state.topics.indexOf(t), true);
+
+      document.getElementById('insTier').textContent = t.tier === 'cold' ? 'L4 静默冷区' : 'L3 活跃工作集';
+      document.getElementById('insDecay').textContent = `d=${t.valueClass === 'important' ? '0.3（慢衰减）' : '0.5（日常）'}`;
+      document.getElementById('insTitle').textContent = (t.valueClass === 'important' ? '★ ' : '') + t.title;
+      document.getElementById('insCard').textContent = t.card;
+      document.getElementById('insAct').textContent = `A = ${t.activation.toFixed(2)}`;
+      document.getElementById('insMeta').innerHTML = `<span>累计提起 ${t.hits} 次</span><span>${t.revives ? `冷区找回 ${t.revives} 次` : `排外滞回 ${t.belowK}/8`}</span>`;
+      document.getElementById('insUpgradeBtn').classList.toggle('hidden', t.valueClass === 'important');
+
+      // Draw mini ACT-R decay sparkline SVG
+      const d = t.valueClass === 'important' ? 0.3 : 0.5;
+      const pts = [];
+      for (let i = 0; i <= 20; i++) {
+        const x = (i / 20) * 220;
+        const val = Math.pow(1 + i * 1.4, -d);
+        const y = 36 - val * 30;
+        pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+      }
+      document.getElementById('insSparkline').innerHTML = `
+        <polyline fill="none" stroke="var(--primary)" stroke-width="2" points="${pts.join(' ')}" />
+      `;
+      document.getElementById('orbInspector').classList.remove('sheet-hidden');
+    }
+
+    function surgeTopic(id, via = '提起') {
+      const t = state.topics.find((x) => x.id === id);
+      if (!t) return;
+      const wasCold = t.tier === 'cold';
+      t.hits += 1;
+      t.tier = 'working';
+      t.belowK = 0;
+      t.activation = Number((t.activation + (wasCold ? 1.45 : 0.45)).toFixed(2));
+      if (wasCold) {
+        t.revives += 1;
+        addAudit(via, '冷区自动找回', `《${t.title}》重新浮回海面（+0.5 纠错加权）`);
+      }
+
+      const p = phys.get(id);
+      if (p) pushGlRipple(p.x / window.innerWidth, p.y / window.innerHeight, 1.35);
+      playWaterChime(wasCold ? 4 : 2);
+
+      // Spreading activation along filaments
+      const spreadNames = [];
+      for (const lid of t.links || []) {
+        const lt = state.topics.find((x) => x.id === lid);
+        if (lt) {
+          lt.activation = Number((lt.activation + 0.14).toFixed(2));
+          pulses.push({ from: id, to: lid, t: 0 });
+          spreadNames.push(lt.title);
+        }
+      }
+
+      const wokenKs = state.keepsakes.find((k) => k.linkedTopic === id);
+      let msg = `<strong>L3 潮汐响应</strong>：《${escapeHtml(t.title)}》${wasCold ? '从深海冷区自动找回上浮' : '涨潮上浮'}（A=${t.activation.toFixed(2)}）`;
+      if (spreadNames.length) msg += ` · 扩散激活：${spreadNames.map((n) => `《${escapeHtml(n)}》`).join('、')}`;
+      if (wokenKs) msg += ` · <span class="text-[var(--primary)] font-medium">同步唤醒纪念盒原话《${escapeHtml(wokenKs.title)}》</span>`;
+      showReaction(msg);
+
+      if (state.selectedTopicId === id) openOrbInspector(id);
+      syncCounters();
+      if (state.mode !== 'ocean') renderSheet();
+    }
+
+    function handleWhisper(raw) {
+      const text = raw.trim();
+      if (!text) return;
+
+      // Pure atmosphere filter
+      if (/^(老婆|宝宝|小可爱)?.*(抱抱|贴贴|亲亲|mua|晚安|早安)/.test(text) && !/(海|石头|辣|胃|花|树|bug|系统|记忆|考试)/.test(text)) {
+        pushGlRipple(0.5, 0.5, 0.6);
+        playWaterChime(0, true);
+        showReaction(`<strong>去黑洞过滤</strong>：识别为纯亲密氛围 → 不进入 L3 话题工作集，温和沉淀至 L2 相处基调。`);
+        return;
+      }
+
+      // Correction detection
+      if (/我哪有|那是去年|那是以前|现在.*不|记错/.test(text)) {
+        const imp = state.impressions.find((i) => i.id === 'imp:2') || state.impressions[0];
+        const prev = imp.text;
+        const next = '现在胃不太好，比起重辣更偏爱热乎清淡的红汤面';
+        if (prev !== next) {
+          imp.trajectory.push({ at: '2026-12-15', from: prev, by: 'user_chat' });
+          imp.text = next;
+          imp.source = 'self_expressed';
+          imp.confidence = 0.96;
+          imp.status = 'active';
+          state.flashImpId = imp.id;
+          addAudit('你（对话纠偏）', '即时修正印象', `“${prev}” → “${next}”`);
+        }
+        surgeTopic('t:food', '对话纠偏');
+        setMode('impressions');
+        showReaction(`<strong>L2 纠偏触发</strong>：检测到纠偏句式 → 立即改写印象、将旧认知“${escapeHtml(prev)}”压入演变轨迹，并联动《护胃与下班吃面》涨潮！`);
+        return;
+      }
+
+      if (/海|石头|透透气/.test(text)) surgeTopic('t:sea', '对话提及');
+      else if (/花市|蓝色的花|小树|新房/.test(text)) surgeTopic('t:life', '对话提及');
+      else if (/bug|记忆|系统|tidemem/i.test(text)) surgeTopic('t:mem', '对话提及');
+      else if (/熬夜|失眠|睡/.test(text)) surgeTopic('t:sleep', '对话提及');
+      else surgeTopic('t:food', '对话提及');
+    }
+
+    function setMode(mode) {
+      state.mode = mode;
+      document.querySelectorAll('.dock-btn').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.mode === mode)));
+      const sheet = document.getElementById('exhibitionSheet');
+      if (mode === 'ocean') {
+        sheet.classList.add('sheet-hidden');
+      } else {
+        document.getElementById('orbInspector').classList.add('sheet-hidden');
+        renderSheet();
+        sheet.classList.remove('sheet-hidden');
+      }
+    }
+
+    function syncCounters() {
+      document.getElementById('hdrDay').textContent = state.day;
+      document.getElementById('cntImp').textContent = state.impressions.length;
+      document.getElementById('cntKs').textContent = state.keepsakes.length;
+    }
+
+    function renderSheet() {
+      const titleEl = document.getElementById('sheetTitle');
+      const descEl = document.getElementById('sheetDesc');
+      const actBtn = document.getElementById('sheetActionBtn');
+      const body = document.getElementById('sheetBody');
+      actBtn.classList.add('hidden');
+
+      if (state.mode === 'impressions') {
+        titleEl.textContent = 'L2 印象手账 · 细节退化，洞察留存';
+        descEl.textContent = '允许真实的吐槽向观察；你在这里改过的每一笔，都会以「演变轨迹」向她透明呈现。';
+        body.innerHTML = `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">${state.impressions.map((imp) => {
+          const src = imp.source === 'user_ui' ? '你在编辑页改过' : imp.source === 'self_expressed' ? '你亲口说过' : '她的观察';
+          const pct = Math.round(imp.confidence * 100);
+          const isEd = state.editingImpId === imp.id;
+          const flash = state.flashImpId === imp.id ? 'flash-card' : '';
+          return `
+            <article class="bg-[var(--card)]/90 border border-[var(--border)] rounded-2xl p-5 flex flex-col justify-between gap-3 ${flash}">
+              <div class="space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div class="flex flex-wrap gap-1.5">
+                    <span class="px-2 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)]">${src}</span>
+                    ${imp.polarity === 'negative' ? `<span class="px-2 py-0.5 rounded-full border border-[var(--border)] text-[var(--warning)]">带分寸吐槽</span>` : ''}
+                    ${imp.status === 'maybe_changed' ? `<span class="px-2 py-0.5 rounded-full border border-[var(--primary)] text-[var(--primary)]">近期有反差</span>` : ''}
+                    ${imp.status === 'stale' ? `<span class="px-2 py-0.5 rounded-full border border-[var(--warning)] text-[var(--warning)]">60天未验证</span>` : ''}
+                  </div>
+                  <span class="font-mono text-[var(--muted-foreground)]">${pct}%</span>
+                </div>
+                <p class="serif text-base leading-relaxed text-[var(--foreground)] selectable">${escapeHtml(imp.text)}</p>
+                ${imp.trajectory.length ? `<div class="pt-2 border-t border-dashed border-[var(--border)] text-xs text-[var(--muted-foreground)] space-y-1">${imp.trajectory.map((tr) => `<div><span class="font-mono opacity-75">${tr.at}</span> · 曾以为“<span class="line-through opacity-75">${escapeHtml(tr.from)}</span>” → 由${tr.by === 'user_ui' ? '你在编辑页' : '你亲口'}修正</div>`).join('')}</div>` : ''}
+                ${isEd ? `<div class="p-3 rounded-xl bg-[var(--content)] border border-[var(--primary)] space-y-2"><textarea id="ed-${imp.id}" rows="2" class="selectable w-full text-xs p-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)] focus:outline-none">${escapeHtml(imp.text)}</textarea><div class="flex justify-end gap-1.5"><button onclick="cancelImpEd()" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] text-[var(--muted-foreground)]">取消</button><button onclick="saveImpEd('${imp.id}')" class="text-xs px-3 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">保存纠偏</button></div></div>` : ''}
+              </div>
+              <div class="pt-2.5 border-t border-[var(--border)] flex items-center justify-between text-xs">
+                <div class="w-24 h-1.5 rounded-full bg-[var(--secondary)] overflow-hidden"><div class="h-full bg-[var(--primary)] rounded-full" style="width:${pct}%"></div></div>
+                <div class="flex gap-1.5">
+                  <button onclick="endorseImp('${imp.id}')" class="px-2.5 py-1 rounded-lg border border-[var(--border)] hover:bg-[var(--secondary)]">认可 ✓</button>
+                  <button onclick="startImpEd('${imp.id}')" class="px-2.5 py-1 rounded-lg border border-[var(--border)] hover:bg-[var(--secondary)] text-[var(--primary)] font-medium">纠偏 ✎</button>
+                  <button onclick="retireImp('${imp.id}')" class="px-2 py-1 text-[var(--muted-foreground)] hover:text-[var(--error)]">归档</button>
+                </div>
+              </div>
+            </article>`;
+        }).join('')}</div>`;
+        state.flashImpId = null;
+      } else if (state.mode === 'keepsakes') {
+        titleEl.textContent = `L1 海边纪念盒 · ${state.keepsakes.length}/30 珍藏`;
+        descEl.textContent = `你和她拥有平等权限（她本周主动收入 ${state.herWeekly}/2）；原话永不改写，命中关联话题时全文唤醒。`;
+        actBtn.classList.remove('hidden');
+        const workingIds = new Set(state.topics.filter((t) => t.tier === 'working').map((t) => t.id));
+        body.innerHTML = `<div class="grid grid-cols-1 md:grid-cols-3 gap-4">${state.keepsakes.map((k) => {
+          const who = k.addedBy === 'her' ? '她收入' : k.addedBy === 'mutual' ? '共同收入' : '你收入';
+          const woken = k.linkedTopic && workingIds.has(k.linkedTopic);
+          return `
+            <article class="bg-[var(--card)]/90 border border-[var(--border)] rounded-2xl p-5 flex flex-col justify-between gap-4">
+              <div class="space-y-3">
+                <div class="flex justify-between text-xs">
+                  <span class="px-2.5 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)]">${who}</span>
+                  <span class="font-mono text-[var(--muted-foreground)]">${k.date}</span>
+                </div>
+                <h3 class="serif text-base font-semibold text-[var(--foreground)]">${escapeHtml(k.title)}</h3>
+                <blockquote class="serif text-sm leading-relaxed text-[var(--foreground)] pl-3 border-l-2 border-[var(--primary)] selectable">“${escapeHtml(k.quotes)}”</blockquote>
+                ${k.herFeeling ? `<p class="text-xs text-[var(--muted-foreground)]">${escapeHtml(k.herFeeling)}</p>` : ''}
+              </div>
+              <div class="pt-3 border-t border-[var(--border)] flex justify-between text-xs">
+                <span class="${woken ? 'text-[var(--success)] font-medium' : 'text-[var(--muted-foreground)]'}">${woken ? '● 原话全文已唤醒' : '○ 目录静默珍藏'}</span>
+                <button onclick="removeKs('${k.id}')" class="text-[var(--muted-foreground)] hover:text-[var(--error)]">移出</button>
+              </div>
+            </article>`;
+        }).join('')}</div>`;
+      } else if (state.mode === 'xray') {
+        titleEl.textContent = '上下文 X 光透视 & 共同雕刻日志';
+        descEl.textContent = '实时查看下一轮发给主模型 M 的真实记忆拼装、Token 预算与所有透明审计记录。';
+        const gap = GAP_PRESETS[state.gapIdx];
+        const working = state.topics.filter((t) => t.tier === 'working').sort((a, b) => b.activation - a.activation);
+        const workingIds = new Set(working.map((t) => t.id));
+        const impLines = state.impressions.map((r) => `- ${r.text}（${r.source === 'user_ui' ? '他在编辑页亲手改过' : r.source === 'self_expressed' ? '他亲口说过' : '她的观察'}）${r.trajectory.length ? ` [演变：曾以为“${r.trajectory[r.trajectory.length - 1].from}”]` : ''}`);
+        const fullKs = state.keepsakes.filter((k) => k.linkedTopic && workingIds.has(k.linkedTopic));
+        const restKs = state.keepsakes.filter((k) => !fullKs.includes(k));
+        const ksLines = fullKs.map((k) => `- 【原话定格·${k.title}】：“${k.quotes}”`);
+        if (restKs.length) ksLines.push(`- 纪念盒目录：${restKs.map((k) => `《${k.title}》`).join('、')}`);
+        const tpLines = working.map((t) => `- 【${t.valueClass === 'important' ? '★' : ''}${t.title}】${t.card}`);
+        const prefix = `[她对他的主观印象 · L2]\n${impLines.join('\n')}\n\n[纪念盒 · L1]\n${ksLines.join('\n')}\n\n[活跃话题工作集 · L3]\n${tpLines.join('\n')}`;
+        const tailLines = [];
+        if (gap.inject) tailLines.push(`[时间感知] 距离上次对话：${gap.label}｜现在：${gap.period}｜心境方向：${gap.cue}`);
+        if (gap.nextMode === 'fresh') tailLines.push(`[当前接续] ${state.nextAction.text}`);
+        else if (gap.nextMode === 'degraded') tailLines.push(`[上次聊到] ${state.nextAction.text}（先确认对方状态）`);
+        const tail = tailLines.join('\n') || '（连续对话，无冗余时间信号）';
+        const tok = Math.round((prefix.length + tail.length) / 1.5);
+
+        body.innerHTML = `
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div class="lg:col-span-7 space-y-3">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-medium text-[var(--foreground)]">稳定前缀 + L0 当下信号</span>
+                <span class="font-mono px-2 py-0.5 rounded-md bg-[var(--secondary)]">~${tok} / 2000 tokens</span>
+              </div>
+              <pre class="selectable text-xs leading-relaxed whitespace-pre-wrap break-words p-3.5 rounded-2xl bg-[var(--content)] border border-[var(--border)] text-[var(--code-foreground)] font-mono">${escapeHtml(prefix)}</pre>
+              <pre class="selectable text-xs leading-relaxed whitespace-pre-wrap break-words p-3.5 rounded-2xl bg-[var(--content)] border border-[var(--border)] text-[var(--code-foreground)] font-mono">${escapeHtml(tail)}</pre>
+            </div>
+            <div class="lg:col-span-5 space-y-2.5">
+              <div class="text-xs font-medium text-[var(--foreground)]">共同雕刻审计日志（${state.audit.length}）</div>
+              <div class="space-y-2 border-l-2 border-[var(--border)] pl-3.5">${state.audit.map((a) => `
+                <div class="bg-[var(--content)] border border-[var(--border)] rounded-xl p-3 text-xs space-y-0.5">
+                  <div class="flex justify-between"><span class="font-semibold text-[var(--foreground)]">${escapeHtml(a.actor)} · ${escapeHtml(a.action)}</span><span class="font-mono text-[var(--muted-foreground)]">${a.time}</span></div>
+                  <p class="text-[var(--muted-foreground)]">${escapeHtml(a.detail)}</p>
+                </div>`).join('')}
+              </div>
+            </div>
+          </div>`;
+      }
+    }
+
+    // Inline impression actions
+    window.endorseImp = (id) => {
+      const imp = state.impressions.find((x) => x.id === id);
+      if (!imp) return;
+      imp.confidence = Math.min(0.99, imp.confidence + 0.12);
+      imp.support += 1;
+      imp.status = 'active';
+      addAudit('你（编辑页）', '认可印象', imp.text.slice(0, 22));
+      pushGlRipple(0.5, 0.5, 0.8);
+      playWaterChime(3, true);
+      renderSheet();
+    };
+    window.startImpEd = (id) => { state.editingImpId = id; renderSheet(); };
+    window.cancelImpEd = () => { state.editingImpId = null; renderSheet(); };
+    window.saveImpEd = (id) => {
+      const imp = state.impressions.find((x) => x.id === id);
+      const val = document.getElementById(`ed-${id}`)?.value.trim();
+      if (!imp || !val) return;
+      if (val !== imp.text) {
+        imp.trajectory.push({ at: '2026-12-15', from: imp.text, by: 'user_ui' });
+        addAudit('你（编辑页）', '修正印象', `“${imp.text.slice(0, 12)}…” → “${val.slice(0, 12)}…”`);
+        imp.text = val;
+        imp.source = 'user_ui';
+        imp.confidence = 0.95;
+        imp.status = 'active';
+        pushGlRipple(0.5, 0.5, 1.1);
+        playWaterChime(4);
+      }
+      state.editingImpId = null;
+      renderSheet();
+    };
+    window.retireImp = (id) => {
+      const i = state.impressions.findIndex((x) => x.id === id);
+      if (i < 0) return;
+      const [rm] = state.impressions.splice(i, 1);
+      addAudit('你（编辑页）', '归档印象', rm.text.slice(0, 22));
+      syncCounters();
+      renderSheet();
+    };
+    window.removeKs = (id) => {
+      const i = state.keepsakes.findIndex((x) => x.id === id);
+      if (i < 0) return;
+      const [rm] = state.keepsakes.splice(i, 1);
+      addAudit('你（编辑页）', '移出纪念盒', rm.title);
+      syncCounters();
+      renderSheet();
+    };
+
+    // Event bindings
+    document.querySelectorAll('.dock-btn').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+    document.getElementById('closeSheet').addEventListener('click', () => setMode('ocean'));
+    document.getElementById('closeInspector').addEventListener('click', () => {
+      state.selectedTopicId = null;
+      document.getElementById('orbInspector').classList.add('sheet-hidden');
+    });
+    document.getElementById('insMentionBtn').addEventListener('click', () => {
+      if (state.selectedTopicId) surgeTopic(state.selectedTopicId, '检视器提起');
+    });
+    document.getElementById('insUpgradeBtn').addEventListener('click', () => {
+      const t = state.topics.find((x) => x.id === state.selectedTopicId);
+      if (!t) return;
+      t.valueClass = 'important';
+      t.activation = Number((t.activation + 0.35).toFixed(2));
+      addAudit('你（编辑页）', '升级重要话题', `《${t.title}》衰减降至 0.3`);
+      playWaterChime(5);
+      openOrbInspector(t.id);
+    });
+
+    document.getElementById('btnAdvance').addEventListener('click', () => {
+      state.day += 7;
+      let sunk = [];
+      for (const t of state.topics) {
+        t.activation = Number((t.activation - (t.valueClass === 'important' ? 0.16 : 0.45)).toFixed(2));
+        if (t.tier === 'working' && t.activation < 0.25) {
+          t.belowK += 4;
+          if (t.belowK >= 8) { t.tier = 'cold'; t.belowK = 0; sunk.push(t.title); }
+        }
+      }
+      pushGlRipple(0.5, 0.72, 1.0);
+      playWaterChime(1, true);
+      syncCounters();
+      showReaction(`<strong>双时钟自然退潮（+7 天）</strong>：${sunk.length ? `${sunk.map((n) => `《${n}》`).join('、')}沉入深海冷区，` : '日常话题（d=0.5）下沉，'}★重要话题（d=0.3）稳守浅海。`);
+      if (state.selectedTopicId) openOrbInspector(state.selectedTopicId);
+      if (state.mode !== 'ocean') renderSheet();
+    });
+
+    document.getElementById('gapRange').addEventListener('input', (e) => {
+      state.gapIdx = Number(e.target.value);
+      document.getElementById('gapText').textContent = GAP_PRESETS[state.gapIdx].short;
+      if (state.mode === 'xray') renderSheet();
+    });
+
+    document.getElementById('whisperSend').addEventListener('click', () => {
+      const inp = document.getElementById('whisperInput');
+      handleWhisper(inp.value);
+      inp.value = '';
+    });
+    document.getElementById('whisperInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { handleWhisper(e.target.value); e.target.value = ''; }
+    });
+    document.querySelectorAll('.scen').forEach((b) => b.addEventListener('click', () => handleWhisper(b.dataset.q)));
+    document.getElementById('hideReaction').addEventListener('click', () => document.getElementById('reactionRibbon').classList.add('hidden'));
+
+    // Keepsake Modal
+    const ksModal = document.getElementById('ksModal');
+    const closeKs = () => { ksModal.classList.add('hidden'); document.getElementById('ksErr').classList.add('hidden'); };
+    document.getElementById('sheetActionBtn').addEventListener('click', () => ksModal.classList.remove('hidden'));
+    document.getElementById('closeKsModal').addEventListener('click', closeKs);
+    document.getElementById('cancelKs').addEventListener('click', closeKs);
+    document.getElementById('saveKs').addEventListener('click', () => {
+      const who = document.querySelector('input[name="ksActor"]:checked').value;
+      const title = document.getElementById('ksTitleIn').value.trim();
+      const quotes = document.getElementById('ksQuoteIn').value.trim();
+      const feel = document.getElementById('ksFeelIn').value.trim();
+      const err = document.getElementById('ksErr');
+      if (!title || !quotes) { err.textContent = '请填写标题和原话。'; err.classList.remove('hidden'); return; }
+      if (who === 'her' && state.herWeekly >= 2) {
+        err.textContent = '她本周已主动收入 2 条纪念盒，保持克制（可用“你收入”或“共同收入”）。';
+        err.classList.remove('hidden');
+        return;
+      }
+      if (who === 'her') state.herWeekly += 1;
+      state.keepsakes.unshift({ id: `ks:${Date.now()}`, title, quotes, herFeeling: feel, date: '2026-12-15', addedBy: who, linkedTopic: '' });
+      addAudit(who === 'her' ? '她' : who === 'mutual' ? '共同' : '你（编辑页）', '收入纪念盒', `《${title}》`);
+      document.getElementById('ksTitleIn').value = '';
+      document.getElementById('ksQuoteIn').value = '';
+      document.getElementById('ksFeelIn').value = '';
+      closeKs();
+      playWaterChime(5);
+      pushGlRipple(0.5, 0.5, 1.2);
+      syncCounters();
+      renderSheet();
+    });
+
+    // Initial gentle ripple on open
+    syncCounters();
+    setTimeout(() => pushGlRipple(0.5, 0.45, 0.9), 300);
+    requestAnimationFrame(renderFrame);
+  </script>
+</body>
+</html>
