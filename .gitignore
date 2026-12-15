@@ -1,0 +1,7 @@
+node_modules/
+.env
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+# 私人聊天回放报告与向量缓存仅保留在本地，不上传到公开仓库
+reports/

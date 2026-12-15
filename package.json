@@ -1,0 +1,15 @@
+{
+  "name": "tidemem",
+  "version": "0.1.0",
+  "description": "TideMem（潮汐记忆）：面向伴侣型 AI 的话题工作集与主观代谢记忆系统",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "p0:replay": "node scripts/p0-replay.mjs",
+    "p0:v3": "node scripts/p0-v3-topic-replay.mjs"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "license": "MIT"
+}

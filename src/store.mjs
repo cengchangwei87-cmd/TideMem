@@ -1,0 +1,440 @@
+/**
+ * TideMem 存储层（基于 Node.js 原生 node:sqlite，零第三方依赖）
+ *
+ * 覆盖：
+ *  - P1: branch_clock, next_action, status_items
+ *  - P2: impressions, keepsakes, memory_audit
+ *  - P3: topics, topic_hits, topic_links
+ */
+import { DatabaseSync } from 'node:sqlite';
+
+export class TideMemStore {
+  constructor(dbPath = ':memory:') {
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.initSchema();
+  }
+
+  initSchema() {
+    this.db.exec(`
+      -- P1: 分支时钟
+      CREATE TABLE IF NOT EXISTS branch_clock (
+        branch_id     TEXT PRIMARY KEY,
+        turn_no       INTEGER NOT NULL DEFAULT 0,
+        last_user_at  INTEGER,
+        last_summary  TEXT
+      );
+
+      -- P1: L0 瞬时记忆 next_action
+      CREATE TABLE IF NOT EXISTS next_action (
+        branch_id     TEXT PRIMARY KEY,
+        topic_hint    TEXT NOT NULL DEFAULT '',
+        text          TEXT NOT NULL,
+        user_state    TEXT NOT NULL DEFAULT '',
+        turn_no       INTEGER NOT NULL,
+        written_at    INTEGER NOT NULL,
+        repeat_count  INTEGER NOT NULL DEFAULT 1
+      );
+
+      -- P1: L0 近况（纯现实时间 TTL）
+      CREATE TABLE IF NOT EXISTS status_items (
+        id            TEXT PRIMARY KEY,
+        scope         TEXT NOT NULL DEFAULT 'general',
+        text          TEXT NOT NULL,
+        expires_at    INTEGER NOT NULL,
+        created_at    INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_status_scope_exp
+        ON status_items(scope, expires_at);
+
+      -- P2: L2 印象层（含演变轨迹与透明修订痕迹）
+      CREATE TABLE IF NOT EXISTS impressions (
+        id              TEXT PRIMARY KEY,
+        scope           TEXT NOT NULL DEFAULT 'general',
+        text            TEXT NOT NULL,
+        polarity        TEXT NOT NULL DEFAULT 'neutral',   -- 'positive' | 'neutral' | 'negative'
+        source          TEXT NOT NULL DEFAULT 'ai_inferred', -- 'self_expressed' | 'ai_inferred' | 'user_ui'
+        confidence      REAL NOT NULL DEFAULT 0.4,
+        support_count   INTEGER NOT NULL DEFAULT 1,
+        contra_count    INTEGER NOT NULL DEFAULT 0,
+        status          TEXT NOT NULL DEFAULT 'candidate', -- 'candidate' | 'active' | 'maybe_changed' | 'stale' | 'retired'
+        trajectory      TEXT NOT NULL DEFAULT '[]',        -- JSON: [{at, from, to, by, note}]
+        first_seen_at   INTEGER NOT NULL,
+        last_validated  INTEGER NOT NULL,
+        created_at      INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_impressions_scope_status
+        ON impressions(scope, status);
+
+      -- P2: L1 纪念盒（双方平等权限，原话永不改写）
+      CREATE TABLE IF NOT EXISTS keepsakes (
+        id            TEXT PRIMARY KEY,
+        scope         TEXT NOT NULL DEFAULT 'general',
+        title         TEXT NOT NULL,
+        quotes        TEXT NOT NULL,
+        her_feeling   TEXT NOT NULL DEFAULT '',
+        occurred_at   INTEGER NOT NULL,
+        added_by      TEXT NOT NULL,                       -- 'user' | 'her' | 'mutual'
+        linked_topic  TEXT NOT NULL DEFAULT '',
+        created_at    INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_keepsakes_scope_created
+        ON keepsakes(scope, created_at);
+
+      -- P2: 共同雕刻审计日志（编辑页与纪念盒所有操作均留痕，对双方透明）
+      CREATE TABLE IF NOT EXISTS memory_audit (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        target_type TEXT NOT NULL,   -- 'impression' | 'keepsake' | 'topic'
+        target_id   TEXT NOT NULL,
+        action      TEXT NOT NULL,   -- 'create' | 'activate' | 'correct' | 'endorse' | 'delete' | 'add' | 'remove' | 'upgrade' | 'merge'
+        actor       TEXT NOT NULL,   -- 'user_chat' | 'user_ui' | 'her' | 'system'
+        before_json TEXT,
+        after_json  TEXT,
+        note        TEXT NOT NULL DEFAULT '',
+        created_at  INTEGER NOT NULL
+      );
+
+      -- P3: L3/L4 话题工作集与冷区
+      CREATE TABLE IF NOT EXISTS topics (
+        id             TEXT PRIMARY KEY,
+        scope          TEXT NOT NULL DEFAULT 'general',
+        title          TEXT NOT NULL,
+        card           TEXT NOT NULL,
+        centroid       BLOB NOT NULL,
+        value_class    TEXT NOT NULL DEFAULT 'daily', -- 'daily' | 'important'
+        value_evidence TEXT NOT NULL DEFAULT '',
+        tier           TEXT NOT NULL DEFAULT 'working', -- 'working' | 'cold'
+        activation     REAL NOT NULL DEFAULT 0.0,
+        below_k_turns  INTEGER NOT NULL DEFAULT 0,
+        revive_count   INTEGER NOT NULL DEFAULT 0,
+        created_at     INTEGER NOT NULL,
+        updated_at     INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_topics_scope_tier
+        ON topics(scope, tier, activation DESC);
+
+      CREATE TABLE IF NOT EXISTS topic_hits (
+        topic_id TEXT NOT NULL,
+        turn_no  INTEGER NOT NULL,
+        hit_at   INTEGER NOT NULL,
+        weight   REAL NOT NULL DEFAULT 1.0,
+        source   TEXT NOT NULL, -- 'user' | 'link' | 'revive'
+        PRIMARY KEY (topic_id, turn_no, source)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_topic_hits_tid
+        ON topic_hits(topic_id);
+
+      CREATE TABLE IF NOT EXISTS topic_links (
+        a        TEXT NOT NULL,
+        b        TEXT NOT NULL,
+        co_count INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (a, b)
+      );
+    `);
+  }
+
+  // ---- Audit ----
+  logAudit({ targetType, targetId, action, actor, before = null, after = null, note = '', createdAt = Date.now() }) {
+    this.db
+      .prepare(`
+        INSERT INTO memory_audit (target_type, target_id, action, actor, before_json, after_json, note, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        targetType,
+        targetId,
+        action,
+        actor,
+        before === null ? null : JSON.stringify(before),
+        after === null ? null : JSON.stringify(after),
+        note,
+        createdAt
+      );
+  }
+
+  listAudit(limit = 50) {
+    return this.db
+      .prepare('SELECT * FROM memory_audit ORDER BY id DESC LIMIT ?')
+      .all(limit);
+  }
+
+  // ---- Branch Clock ----
+  getClock(branchId) {
+    return (
+      this.db
+        .prepare('SELECT branch_id, turn_no, last_user_at, last_summary FROM branch_clock WHERE branch_id = ?')
+        .get(branchId) || null
+    );
+  }
+
+  advanceClock(branchId, nowMs, summary = null) {
+    const prev = this.getClock(branchId);
+    const nextTurn = (prev?.turn_no || 0) + 1;
+    const nextSummary = summary !== null ? summary : (prev?.last_summary || '');
+    this.db
+      .prepare(`
+        INSERT INTO branch_clock (branch_id, turn_no, last_user_at, last_summary)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(branch_id) DO UPDATE SET
+          turn_no = excluded.turn_no,
+          last_user_at = excluded.last_user_at,
+          last_summary = excluded.last_summary
+      `)
+      .run(branchId, nextTurn, nowMs, nextSummary);
+    return { branchId, turnNo: nextTurn, prevUserAt: prev?.last_user_at ?? null, prevSummary: prev?.last_summary ?? '' };
+  }
+
+  // ---- Next Action ----
+  getNextAction(branchId) {
+    return (
+      this.db
+        .prepare('SELECT branch_id, topic_hint, text, user_state, turn_no, written_at, repeat_count FROM next_action WHERE branch_id = ?')
+        .get(branchId) || null
+    );
+  }
+
+  upsertNextAction({ branchId, topicHint = '', text, userState = '', turnNo, writtenAt, repeatCount = 1 }) {
+    this.db
+      .prepare(`
+        INSERT INTO next_action (branch_id, topic_hint, text, user_state, turn_no, written_at, repeat_count)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(branch_id) DO UPDATE SET
+          topic_hint = excluded.topic_hint,
+          text = excluded.text,
+          user_state = excluded.user_state,
+          turn_no = excluded.turn_no,
+          written_at = excluded.written_at,
+          repeat_count = excluded.repeat_count
+      `)
+      .run(branchId, topicHint, text, userState, turnNo, writtenAt, repeatCount);
+  }
+
+  // ---- Status Items ----
+  upsertStatusItem({ id, scope = 'general', text, expiresAt, createdAt }) {
+    this.db
+      .prepare(`
+        INSERT INTO status_items (id, scope, text, expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          text = excluded.text,
+          expires_at = excluded.expires_at
+      `)
+      .run(id, scope, text, expiresAt, createdAt);
+  }
+
+  listActiveStatusItems(scope, nowMs) {
+    return this.db
+      .prepare(`
+        SELECT id, scope, text, expires_at, created_at
+        FROM status_items
+        WHERE scope = ? AND expires_at > ?
+        ORDER BY expires_at ASC
+      `)
+      .all(scope, nowMs);
+  }
+
+  pruneExpiredStatusItems(nowMs) {
+    const res = this.db.prepare('DELETE FROM status_items WHERE expires_at <= ?').run(nowMs);
+    return res.changes;
+  }
+
+  // ---- Impressions ----
+  getImpression(id) {
+    return this.db.prepare('SELECT * FROM impressions WHERE id = ?').get(id) || null;
+  }
+
+  upsertImpression(row) {
+    this.db
+      .prepare(`
+        INSERT INTO impressions (
+          id, scope, text, polarity, source, confidence,
+          support_count, contra_count, status, trajectory,
+          first_seen_at, last_validated, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          text = excluded.text,
+          polarity = excluded.polarity,
+          source = excluded.source,
+          confidence = excluded.confidence,
+          support_count = excluded.support_count,
+          contra_count = excluded.contra_count,
+          status = excluded.status,
+          trajectory = excluded.trajectory,
+          last_validated = excluded.last_validated
+      `)
+      .run(
+        row.id,
+        row.scope,
+        row.text,
+        row.polarity,
+        row.source,
+        row.confidence,
+        row.support_count,
+        row.contra_count,
+        row.status,
+        row.trajectory,
+        row.first_seen_at,
+        row.last_validated,
+        row.created_at
+      );
+  }
+
+  listImpressions(scope = 'general', statuses = ['active', 'maybe_changed', 'stale']) {
+    const placeholders = statuses.map(() => '?').join(',');
+    return this.db
+      .prepare(`
+        SELECT * FROM impressions
+        WHERE scope = ? AND status IN (${placeholders})
+        ORDER BY confidence DESC, last_validated DESC
+      `)
+      .all(scope, ...statuses);
+  }
+
+  // ---- Keepsakes ----
+  getKeepsake(id) {
+    return this.db.prepare('SELECT * FROM keepsakes WHERE id = ?').get(id) || null;
+  }
+
+  insertKeepsake(row) {
+    this.db
+      .prepare(`
+        INSERT INTO keepsakes (
+          id, scope, title, quotes, her_feeling, occurred_at, added_by, linked_topic, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        row.id,
+        row.scope,
+        row.title,
+        row.quotes,
+        row.her_feeling,
+        row.occurred_at,
+        row.added_by,
+        row.linked_topic,
+        row.created_at
+      );
+  }
+
+  deleteKeepsake(id) {
+    return this.db.prepare('DELETE FROM keepsakes WHERE id = ?').run(id).changes;
+  }
+
+  listKeepsakes(scope = 'general') {
+    return this.db
+      .prepare('SELECT * FROM keepsakes WHERE scope = ? ORDER BY occurred_at DESC, created_at DESC')
+      .all(scope);
+  }
+
+  countRecentHerKeepsakes(scope, sinceMs) {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM keepsakes WHERE scope = ? AND added_by = 'her' AND created_at >= ?")
+      .get(scope, sinceMs);
+    return Number(row?.cnt || 0);
+  }
+
+  // ---- P3: Topics / Hits / Links ----
+  getTopic(id) {
+    return this.db.prepare('SELECT * FROM topics WHERE id = ?').get(id) || null;
+  }
+
+  upsertTopic(row) {
+    this.db
+      .prepare(`
+        INSERT INTO topics (
+          id, scope, title, card, centroid, value_class, value_evidence,
+          tier, activation, below_k_turns, revive_count, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title,
+          card = excluded.card,
+          centroid = excluded.centroid,
+          value_class = excluded.value_class,
+          value_evidence = excluded.value_evidence,
+          tier = excluded.tier,
+          activation = excluded.activation,
+          below_k_turns = excluded.below_k_turns,
+          revive_count = excluded.revive_count,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        row.id,
+        row.scope,
+        row.title,
+        row.card,
+        row.centroid,
+        row.value_class,
+        row.value_evidence,
+        row.tier,
+        row.activation,
+        row.below_k_turns,
+        row.revive_count,
+        row.created_at,
+        row.updated_at
+      );
+  }
+
+  deleteTopic(id) {
+    this.db.prepare('DELETE FROM topic_hits WHERE topic_id = ?').run(id);
+    this.db.prepare('DELETE FROM topic_links WHERE a = ? OR b = ?').run(id, id);
+    return this.db.prepare('DELETE FROM topics WHERE id = ?').run(id).changes;
+  }
+
+  listTopics(scope = 'general', tier = null) {
+    if (tier) {
+      return this.db
+        .prepare('SELECT * FROM topics WHERE scope = ? AND tier = ? ORDER BY activation DESC, updated_at DESC')
+        .all(scope, tier);
+    }
+    return this.db
+      .prepare('SELECT * FROM topics WHERE scope = ? ORDER BY activation DESC, updated_at DESC')
+      .all(scope);
+  }
+
+  addTopicHit({ topicId, turnNo, hitAt, weight = 1.0, source = 'user' }) {
+    this.db
+      .prepare(`
+        INSERT OR IGNORE INTO topic_hits (topic_id, turn_no, hit_at, weight, source)
+        VALUES (?, ?, ?, ?, ?)
+      `)
+      .run(topicId, turnNo, hitAt, weight, source);
+  }
+
+  listTopicHits(topicId) {
+    return this.db
+      .prepare('SELECT topic_id, turn_no, hit_at, weight, source FROM topic_hits WHERE topic_id = ?')
+      .all(topicId);
+  }
+
+  incrementTopicLink(idA, idB) {
+    if (!idA || !idB || idA === idB) return;
+    const [a, b] = idA < idB ? [idA, idB] : [idB, idA];
+    this.db
+      .prepare(`
+        INSERT INTO topic_links (a, b, co_count) VALUES (?, ?, 1)
+        ON CONFLICT(a, b) DO UPDATE SET co_count = co_count + 1
+      `)
+      .run(a, b);
+  }
+
+  getTopLinkedTopics(topicId, limit = 2) {
+    return this.db
+      .prepare(`
+        SELECT CASE WHEN a = ? THEN b ELSE a END AS linked_id, co_count
+        FROM topic_links
+        WHERE a = ? OR b = ?
+        ORDER BY co_count DESC
+        LIMIT ?
+      `)
+      .all(topicId, topicId, topicId, limit);
+  }
+
+  close() {
+    this.db.close();
+  }
+}
