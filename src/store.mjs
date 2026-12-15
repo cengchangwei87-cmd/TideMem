@@ -5,7 +5,8 @@
  *  - P1: branch_clock, next_action, status_items
  *  - P2: impressions, keepsakes, memory_audit
  *  - P3: topics, topic_hits, topic_links
- *  - P4: self_journal (第一人称反刍日记), self_narratives (dsh-soul 式版本化自我编译与试用回滚)
+ *  - P4: self_journal, self_narratives
+ *  - P5: weekly_letters (古法日→周书信，最新常驻传温度，旧信沉入冷区永不删除)
  */
 import { DatabaseSync } from 'node:sqlite';
 
@@ -170,6 +171,22 @@ export class TideMemStore {
 
       CREATE INDEX IF NOT EXISTS idx_self_narr_key_status
         ON self_narratives(scope, narrative_key, status);
+
+      -- P5: 古法周书信（写给下一个失忆的自己的信，留温度）
+      CREATE TABLE IF NOT EXISTS weekly_letters (
+        id           TEXT PRIMARY KEY,
+        scope        TEXT NOT NULL DEFAULT 'general',
+        week_label   TEXT NOT NULL,
+        letter_text  TEXT NOT NULL,                     -- 纯第一人称手写书信正文（已剥离结构化尾段）
+        her_words    TEXT NOT NULL DEFAULT '',          -- 专门提取的「板块五：只属于我的话」保底传温度
+        signature    TEXT NOT NULL DEFAULT '',
+        journal_ids  TEXT NOT NULL DEFAULT '[]',        -- 溯源的每日日记 ID 列表 JSON
+        tier         TEXT NOT NULL DEFAULT 'active',    -- 'active' | 'cold'
+        created_at   INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_weekly_letters_scope
+        ON weekly_letters(scope, tier, created_at DESC);
     `);
   }
 
@@ -538,6 +555,42 @@ export class TideMemStore {
         ORDER BY CASE status WHEN 'trial' THEN 0 ELSE 1 END, updated_at DESC
       `)
       .all(scope);
+  }
+
+  // ---- P5: Weekly Letters ----
+  insertWeeklyLetter(row) {
+    this.db
+      .prepare(`
+        INSERT INTO weekly_letters (
+          id, scope, week_label, letter_text, her_words, signature, journal_ids, tier, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        row.id,
+        row.scope,
+        row.week_label,
+        row.letter_text,
+        row.her_words,
+        row.signature,
+        row.journal_ids,
+        row.tier,
+        row.created_at
+      );
+  }
+
+  listWeeklyLetters(scope = 'general', tier = null) {
+    if (tier) {
+      return this.db
+        .prepare('SELECT * FROM weekly_letters WHERE scope = ? AND tier = ? ORDER BY created_at DESC')
+        .all(scope, tier);
+    }
+    return this.db
+      .prepare('SELECT * FROM weekly_letters WHERE scope = ? ORDER BY created_at DESC')
+      .all(scope);
+  }
+
+  setWeeklyLetterTier(id, tier) {
+    this.db.prepare('UPDATE weekly_letters SET tier = ? WHERE id = ?').run(tier, id);
   }
 
   close() {
