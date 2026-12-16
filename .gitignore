@@ -3,5 +3,6 @@ node_modules/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
-# 私人聊天回放报告与向量缓存仅保留在本地，不上传到公开仓库
+# 私人聊天回放报告、向量缓存与本地脱敏脚本仅保留在本地
 reports/
+scripts/export-benchmark-dataset.mjs

@@ -82,6 +82,8 @@ test('Impressions: 用户纠偏（对话/编辑页）立即修订、保留演变
     id: 'imp:spicy',
     newText: '现在胃不太好，更偏爱热乎清淡的红汤面',
     actor: 'user_ui',
+    evidenceRefs: ['msg:stomach_01'],
+    reason: '最近胃不舒服暂时戒辣',
     note: '在编辑页手动修正',
     nowMs: t0 + 2 * DAY
   });
@@ -91,6 +93,7 @@ test('Impressions: 用户纠偏（对话/编辑页）立即修订、保留演变
   const ctx = renderImpressionsForContext(store, { nowMs: t0 + 3 * DAY });
   assert.match(ctx.rendered, /他在编辑页亲手改过/);
   assert.match(ctx.rendered, /曾以为“无辣不欢”/);
+  assert.match(ctx.rendered, /最近胃不舒服暂时戒辣/);
 
   // 认可与软删除均写入审计日志
   endorseImpression(store, { id: 'imp:spicy', actor: 'user_ui', nowMs: t0 + 4 * DAY });

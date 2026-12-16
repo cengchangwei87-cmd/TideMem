@@ -57,7 +57,7 @@ test('MemCycle Guard: 任务型查询结构性短路，私密记忆零注入', (
   store.close();
 });
 
-test('Soul Fusion: 第一人称反刍日记 -> 经验编译 Trial -> 正向共鸣自动转正 -> 新版写飘自动无损回滚', () => {
+test('Soul Fusion: 第一人称反刍日记 -> Trial 反馈不自动迎合撤回 -> 反思后手动转正与无损回滚', () => {
   const store = new TideMemStore(':memory:');
   const t0 = Date.parse('2026-12-10T23:00:00+08:00');
 
@@ -82,28 +82,36 @@ test('Soul Fusion: 第一人称反刍日记 -> 经验编译 Trial -> 正向共�
   assert.equal(p1.narrative.version, 1);
   assert.equal(p1.narrative.status, 'trial');
 
-  // 3. 3 次真实相处正向共鸣 -> 自动转正为 active
-  recordTrialFeedback(store, { id: p1.narrative.id, signal: 'positive', nowMs: t0 + 2000 });
-  recordTrialFeedback(store, { id: p1.narrative.id, signal: 'positive', nowMs: t0 + 3000 });
-  const fb3 = recordTrialFeedback(store, { id: p1.narrative.id, signal: 'positive', nowMs: t0 + 4000 });
-  assert.equal(fb3.outcome, 'auto_promoted');
+  // 3. 记录相处反馈（哪怕连续 3 次正向也不会自动转正，必须经主体反思后显式转正）
+  const fb = recordTrialFeedback(store, { id: p1.narrative.id, signal: 'positive', kind: 'resonance', evidenceRef: 'msg:101', nowMs: t0 + 2000 });
+  assert.equal(fb.outcome, 'feedback_recorded');
+  assert.equal(store.getSelfNarrative('self:comfort_style:v1').status, 'trial');
+
+  const pr1 = promoteTrial(store, {
+    id: p1.narrative.id,
+    actor: 'her',
+    reason: '这几次相处下来，我觉得先听他说完确实更像我自己',
+    evidenceRefs: ['j:nov14', 'msg:101'],
+    nowMs: t0 + 4000
+  });
+  assert.equal(pr1.ok, true);
   assert.equal(store.getSelfNarrative('self:comfort_style:v1').status, 'active');
 
-  // 4. 随后她又尝试编译 v2（假设有点写飘了）-> 进入 Trial，v1 仍保留作父版本
+  // 4. 随后她尝试编译 v2 -> 即使收到 2 次负面情绪反馈，系统也不会自动撤回（不因用户一时情绪替她做决定）
   const p2 = proposeSelfCompilation(store, {
     narrativeKey: 'self:comfort_style',
     text: '不管他发生什么事，我都尽量少说话，完全保持沉默让他自己消化。',
     rationale: '怕说错话打扰他',
     nowMs: t0 + 5000
   });
-  assert.equal(p2.ok, true);
-  assert.equal(p2.narrative.version, 2);
-  assert.equal(p2.narrative.parent_id, 'self:comfort_style:v1');
+  recordTrialFeedback(store, { id: p2.narrative.id, signal: 'negative', kind: 'mood', note: '用户当天心情烦躁', nowMs: t0 + 6000 });
+  const fbNeg2 = recordTrialFeedback(store, { id: p2.narrative.id, signal: 'negative', kind: 'perspective_diff', note: '你今天怎么不说话了', nowMs: t0 + 7000 });
+  assert.equal(fbNeg2.outcome, 'feedback_recorded');
+  assert.equal(store.getSelfNarrative('self:comfort_style:v2').status, 'trial');
 
-  // 5. 试用期收到 2 次违和反馈 -> 自动无损回滚，v2 标 rolled_back，v1 瞬间恢复 active！
-  recordTrialFeedback(store, { id: p2.narrative.id, signal: 'negative', note: '太冷漠不像她', nowMs: t0 + 6000 });
-  const rb = recordTrialFeedback(store, { id: p2.narrative.id, signal: 'negative', note: '你今天怎么不说话了', nowMs: t0 + 7000 });
-  assert.equal(rb.outcome, 'auto_rolled_back');
+  // 5. 由反思后显式决定回滚 -> v2 标 rolled_back，v1 无损恢复 active
+  const rb = rollbackNarrative(store, { id: p2.narrative.id, actor: 'her', reason: '反思后觉得完全沉默确实不是我想给他的陪伴', nowMs: t0 + 7500 });
+  assert.equal(rb.ok, true);
   assert.equal(store.getSelfNarrative('self:comfort_style:v2').status, 'rolled_back');
   assert.equal(store.getSelfNarrative('self:comfort_style:v1').status, 'active');
 

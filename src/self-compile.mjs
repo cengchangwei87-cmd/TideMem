@@ -133,18 +133,17 @@ export function proposeSelfCompilation(store, {
 }
 
 /**
- * 试用期真实相处反馈：
- *  - 正向共鸣累计达标（默认 3 次且无负反馈）可自动转正
- *  - 违和/写飘累计达到阈值（默认 2 次）自动无损回滚到上一稳定版本
+ * 记录试用期真实相处反馈（只作为新经历留痕，绝不凭次数自动转正或自动撤回她的自我认知）：
+ * 保留反馈性质（resonance / fact_correction / preference / mood / perspective_diff）与来源，
+ * 真正的转正（promoteTrial）或回滚（rollbackNarrative）留给主体反思后决定。
  */
 export function recordTrialFeedback(store, {
   id,
   signal, // 'positive' | 'negative'
+  kind = 'resonance', // 'resonance' | 'fact_correction' | 'preference' | 'mood' | 'perspective_diff'
   actor = 'user_chat',
+  evidenceRef = '',
   note = '',
-  autoPromote = true,
-  autoPromoteThreshold = 3,
-  autoRollbackThreshold = 2,
   nowMs = Date.now()
 }) {
   const row = store.getSelfNarrative(id);
@@ -156,32 +155,51 @@ export function recordTrialFeedback(store, {
   const nextNeg = row.trial_neg + (signal === 'negative' ? 1 : 0);
   const updated = { ...row, trial_pos: nextPos, trial_neg: nextNeg, updated_at: nowMs };
   store.upsertSelfNarrative(updated);
+  store.logAudit({
+    targetType: 'self_narrative',
+    targetId: id,
+    action: 'trial_feedback',
+    actor,
+    after: { signal, kind, evidenceRef, trial_pos: nextPos, trial_neg: nextNeg },
+    note,
+    createdAt: nowMs
+  });
 
-  if (nextNeg >= autoRollbackThreshold) {
-    const rb = rollbackNarrative(store, {
-      id,
-      actor: 'system',
-      reason: `试用期触发 ${nextNeg} 次违和反馈自动回滚：${note}`,
-      nowMs
-    });
-    return { ok: true, outcome: 'auto_rolled_back', narrative: rb.rolledBack, restored: rb.restored };
-  }
-
-  if (autoPromote && nextPos >= autoPromoteThreshold && nextNeg === 0) {
-    const pr = promoteTrial(store, { id, actor: 'system', nowMs });
-    return { ok: true, outcome: 'auto_promoted', narrative: pr.narrative };
-  }
-
-  return { ok: true, outcome: 'trial_continued', narrative: updated };
+  return { ok: true, outcome: 'feedback_recorded', narrative: updated };
 }
 
 /**
- * 将试用期自我理解正式转正（旧 active 标为 superseded 留作演进轨迹，绝不销毁）
+ * 经主体反思后，将试用期自我理解正式转正（转正前再过一次免疫闸口；旧 active 标为 superseded 留作演进链）
  */
-export function promoteTrial(store, { id, actor = 'mutual', nowMs = Date.now() }) {
+export function promoteTrial(store, {
+  id,
+  actor = 'her',
+  reason = '',
+  evidenceRefs = [],
+  nowMs = Date.now()
+}) {
   const trial = store.getSelfNarrative(id);
   if (!trial || trial.status !== 'trial') {
     return { ok: false, reason: 'not_in_trial' };
+  }
+
+  // 转正前再跑一次免疫检查（守卫贯穿循环，不只在提案时）
+  const journal = trial.source_journal ? store.getSelfJournal(trial.source_journal) : null;
+  const gate = runImmuneGate({
+    sourceText: journal?.entry_text || '',
+    compiledText: trial.text
+  });
+  if (!gate.ok) {
+    store.logAudit({
+      targetType: 'self_narrative',
+      targetId: id,
+      action: 'promote_rejected',
+      actor: 'system',
+      after: { reason: gate.reason },
+      note: gate.message,
+      createdAt: nowMs
+    });
+    return gate;
   }
 
   let superseded = null;
@@ -193,7 +211,12 @@ export function promoteTrial(store, { id, actor = 'mutual', nowMs = Date.now() }
     }
   }
 
-  const promoted = { ...trial, status: 'active', updated_at: nowMs };
+  const promoted = {
+    ...trial,
+    status: 'active',
+    rationale: reason ? String(reason).trim().slice(0, 240) : trial.rationale,
+    updated_at: nowMs
+  };
   store.upsertSelfNarrative(promoted);
   store.logAudit({
     targetType: 'self_narrative',
@@ -201,7 +224,8 @@ export function promoteTrial(store, { id, actor = 'mutual', nowMs = Date.now() }
     action: 'promote',
     actor,
     before: superseded ? { id: superseded.id, text: superseded.text } : null,
-    after: promoted,
+    after: { ...promoted, evidence_refs: evidenceRefs },
+    note: reason,
     createdAt: nowMs
   });
   return { ok: true, narrative: promoted, superseded };

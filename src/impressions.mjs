@@ -164,6 +164,8 @@ export function correctImpression(store, {
   newText,
   newPolarity = null,
   actor = 'user_chat', // 'user_chat' | 'user_ui'
+  evidenceRefs = [],   // 触发本次改变的经历 ID 引用
+  reason = '',         // 为什么现在认为新理解更合适
   note = '',
   nowMs = Date.now()
 }) {
@@ -176,6 +178,8 @@ export function correctImpression(store, {
     from: existing.text,
     to: newText.trim(),
     by: actor,
+    evidence_refs: Array.isArray(evidenceRefs) ? evidenceRefs : [],
+    reason: String(reason || '').trim(),
     note
   });
 
@@ -293,7 +297,8 @@ export function renderImpressionsForContext(store, {
 
     let line = `- ${r.text}（${tags.join('；')}）`;
     if (lastEdit) {
-      line += ` [演变：曾以为“${lastEdit.from}”，后由${lastEdit.by === 'user_ui' ? '他在编辑页' : '他亲口'}修正]`;
+      const why = lastEdit.reason ? `，因：${lastEdit.reason}` : '';
+      line += ` [演变：曾以为“${lastEdit.from}”，后由${lastEdit.by === 'user_ui' ? '他在编辑页' : '他亲口'}修正${why}]`;
     }
     return line;
   });
