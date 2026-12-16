@@ -10,6 +10,33 @@
  */
 import { DatabaseSync } from 'node:sqlite';
 
+const FTS_LATIN_RE = /[a-z0-9_]{2,}/g;
+const FTS_CJK_RE = /[\u4e00-\u9fff]+/g;
+
+/**
+ * 将中英文混合文本切分为适配 SQLite FTS5 的词元串（英文词 + 中文 2-gram）
+ */
+export function tokenizeForFts(text) {
+  const lower = String(text || '').toLowerCase();
+  if (!lower.trim()) return '';
+
+  const terms = [];
+  const latin = lower.match(FTS_LATIN_RE) || [];
+  for (const w of latin) terms.push(w);
+
+  const cjkRuns = lower.match(FTS_CJK_RE) || [];
+  for (const run of cjkRuns) {
+    if (run.length === 1) {
+      terms.push(run);
+    } else {
+      for (let i = 0; i < run.length - 1; i++) {
+        terms.push(run.slice(i, i + 2));
+      }
+    }
+  }
+  return terms.join(' ');
+}
+
 export class TideMemStore {
   constructor(dbPath = ':memory:') {
     this.db = new DatabaseSync(dbPath);
@@ -187,7 +214,108 @@ export class TideMemStore {
 
       CREATE INDEX IF NOT EXISTS idx_weekly_letters_scope
         ON weekly_letters(scope, tier, created_at DESC);
+
+      -- P6: 派生冷区 FTS5 词法索引（可随时销毁并通过 rebuildRecallIndex 重建）
+      CREATE VIRTUAL TABLE IF NOT EXISTS recall_fts USING fts5(
+        entry_key UNINDEXED,
+        kind UNINDEXED,
+        scope UNINDEXED,
+        target_id UNINDEXED,
+        tokens
+      );
     `);
+  }
+
+  // ---- Backup & Derived FTS5 Index ----
+  /**
+   * WAL 模式下的一致性热备份（绝不直接拷贝 .sqlite 单文件，统一用 VACUUM INTO）
+   */
+  backup(destPath) {
+    const clean = String(destPath || '').trim();
+    if (!clean) throw new Error('backup requires a non-empty destination path');
+    const escaped = clean.replace(/'/g, "''");
+    this.db.exec(`VACUUM INTO '${escaped}';`);
+    return { ok: true, destPath: clean };
+  }
+
+  _upsertRecallFts({ kind, scope, targetId, rawText }) {
+    const entryKey = `${kind}:${targetId}`;
+    this.db.prepare('DELETE FROM recall_fts WHERE entry_key = ?').run(entryKey);
+    const tokens = tokenizeForFts(rawText);
+    if (!tokens) return;
+    this.db
+      .prepare('INSERT INTO recall_fts (entry_key, kind, scope, target_id, tokens) VALUES (?, ?, ?, ?, ?)')
+      .run(entryKey, kind, scope, targetId, tokens);
+  }
+
+  _deleteRecallFts(kind, targetId) {
+    this.db.prepare('DELETE FROM recall_fts WHERE entry_key = ?').run(`${kind}:${targetId}`);
+  }
+
+  searchRecallFts(scope, ftsQuery, limit = 30) {
+    if (!ftsQuery) return [];
+    return this.db
+      .prepare(`
+        SELECT kind, target_id, bm25(recall_fts) AS rank
+        FROM recall_fts
+        WHERE scope = ? AND recall_fts MATCH ?
+        ORDER BY rank ASC
+        LIMIT ?
+      `)
+      .all(scope, ftsQuery, limit);
+  }
+
+  /**
+   * 销毁并重建派生冷区 FTS5 索引（冷区周信 + 冷区话题 + 纪念盒）
+   */
+  rebuildRecallIndex(scope = null) {
+    if (scope) {
+      this.db.prepare('DELETE FROM recall_fts WHERE scope = ?').run(scope);
+    } else {
+      this.db.exec('DELETE FROM recall_fts;');
+    }
+
+    const letters = scope
+      ? this.listWeeklyLetters(scope, 'cold')
+      : this.db.prepare("SELECT * FROM weekly_letters WHERE tier = 'cold'").all();
+    for (const l of letters) {
+      this._upsertRecallFts({
+        kind: 'weekly_letter',
+        scope: l.scope,
+        targetId: l.id,
+        rawText: `${l.week_label} ${l.letter_text} ${l.her_words}`
+      });
+    }
+
+    const topics = scope
+      ? this.listTopics(scope, 'cold')
+      : this.db.prepare("SELECT * FROM topics WHERE tier = 'cold'").all();
+    for (const t of topics) {
+      this._upsertRecallFts({
+        kind: 'topic',
+        scope: t.scope,
+        targetId: t.id,
+        rawText: `${t.title} ${t.card} ${t.value_evidence}`
+      });
+    }
+
+    const keepsakes = scope
+      ? this.listKeepsakes(scope)
+      : this.db.prepare('SELECT * FROM keepsakes').all();
+    for (const k of keepsakes) {
+      this._upsertRecallFts({
+        kind: 'keepsake',
+        scope: k.scope,
+        targetId: k.id,
+        rawText: `${k.title} ${k.quotes} ${k.her_feeling}`
+      });
+    }
+
+    return {
+      lettersIndexed: letters.length,
+      topicsIndexed: topics.length,
+      keepsakesIndexed: keepsakes.length
+    };
   }
 
   // ---- Audit ----
@@ -295,6 +423,10 @@ export class TideMemStore {
     return res.changes;
   }
 
+  deleteStatusItem(id) {
+    return this.db.prepare('DELETE FROM status_items WHERE id = ?').run(id).changes;
+  }
+
   // ---- Impressions ----
   getImpression(id) {
     return this.db.prepare('SELECT * FROM impressions WHERE id = ?').get(id) || null;
@@ -347,6 +479,10 @@ export class TideMemStore {
       .all(scope, ...statuses);
   }
 
+  deleteImpression(id) {
+    return this.db.prepare('DELETE FROM impressions WHERE id = ?').run(id).changes;
+  }
+
   // ---- Keepsakes ----
   getKeepsake(id) {
     return this.db.prepare('SELECT * FROM keepsakes WHERE id = ?').get(id) || null;
@@ -370,9 +506,16 @@ export class TideMemStore {
         row.linked_topic,
         row.created_at
       );
+    this._upsertRecallFts({
+      kind: 'keepsake',
+      scope: row.scope,
+      targetId: row.id,
+      rawText: `${row.title} ${row.quotes} ${row.her_feeling}`
+    });
   }
 
   deleteKeepsake(id) {
+    this._deleteRecallFts('keepsake', id);
     return this.db.prepare('DELETE FROM keepsakes WHERE id = ?').run(id).changes;
   }
 
@@ -428,9 +571,20 @@ export class TideMemStore {
         row.created_at,
         row.updated_at
       );
+    if (row.tier === 'cold') {
+      this._upsertRecallFts({
+        kind: 'topic',
+        scope: row.scope,
+        targetId: row.id,
+        rawText: `${row.title} ${row.card} ${row.value_evidence}`
+      });
+    } else {
+      this._deleteRecallFts('topic', row.id);
+    }
   }
 
   deleteTopic(id) {
+    this._deleteRecallFts('topic', id);
     this.db.prepare('DELETE FROM topic_hits WHERE topic_id = ?').run(id);
     this.db.prepare('DELETE FROM topic_links WHERE a = ? OR b = ?').run(id, id);
     return this.db.prepare('DELETE FROM topics WHERE id = ?').run(id).changes;
@@ -497,6 +651,10 @@ export class TideMemStore {
 
   getSelfJournal(id) {
     return this.db.prepare('SELECT * FROM self_journal WHERE id = ?').get(id) || null;
+  }
+
+  deleteSelfJournal(id) {
+    return this.db.prepare('DELETE FROM self_journal WHERE id = ?').run(id).changes;
   }
 
   listRecentSelfJournals(scope = 'general', limit = 5) {
@@ -570,6 +728,10 @@ export class TideMemStore {
   }
 
   // ---- P5: Weekly Letters ----
+  getWeeklyLetter(id) {
+    return this.db.prepare('SELECT * FROM weekly_letters WHERE id = ?').get(id) || null;
+  }
+
   insertWeeklyLetter(row) {
     this.db
       .prepare(`
@@ -588,6 +750,14 @@ export class TideMemStore {
         row.tier,
         row.created_at
       );
+    if (row.tier === 'cold') {
+      this._upsertRecallFts({
+        kind: 'weekly_letter',
+        scope: row.scope,
+        targetId: row.id,
+        rawText: `${row.week_label} ${row.letter_text} ${row.her_words}`
+      });
+    }
   }
 
   listWeeklyLetters(scope = 'general', tier = null) {
@@ -603,6 +773,24 @@ export class TideMemStore {
 
   setWeeklyLetterTier(id, tier) {
     this.db.prepare('UPDATE weekly_letters SET tier = ? WHERE id = ?').run(tier, id);
+    if (tier === 'cold') {
+      const row = this.getWeeklyLetter(id);
+      if (row) {
+        this._upsertRecallFts({
+          kind: 'weekly_letter',
+          scope: row.scope,
+          targetId: row.id,
+          rawText: `${row.week_label} ${row.letter_text} ${row.her_words}`
+        });
+      }
+    } else {
+      this._deleteRecallFts('weekly_letter', id);
+    }
+  }
+
+  deleteWeeklyLetter(id) {
+    this._deleteRecallFts('weekly_letter', id);
+    return this.db.prepare('DELETE FROM weekly_letters WHERE id = ?').run(id).changes;
   }
 
   close() {

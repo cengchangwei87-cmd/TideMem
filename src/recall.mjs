@@ -1,15 +1,16 @@
 /**
- * TideMem 极简冷区只读查询（Recall）
+ * TideMem 极简冷区只读查询（Recall · SQLite FTS5 + CJK Bigram 引擎）
  *
  * 定位：平时不触发（日常聊天靠常驻周信 + 印象 + 工作集秒回），
  * 仅在用户主动翻旧账（如“你还记得去年冬天……”）时按需调用。
  *
- * 查询范围（严格只读，不修改激活值、不复活冷区、不写审计）：
- *  1. 冷区周信（weekly_letters where tier = 'cold'）
- *  2. 冷区话题（topics where tier = 'cold'，可选叠加向量相似度）
- *  3. 纪念盒（keepsakes，命中后完整保留原话）
+ * 架构借鉴 meru-mind：
+ *  - 利用 Node 22+ 内置 node:sqlite FTS5 + 中文 2-gram 派生索引做 O(log N) 候选召回
+ *  - 严格只读，不修改激活值、不复活冷区、不写审计
+ *  - 查询范围：冷区周信（tier='cold'）+ 冷区话题（tier='cold'，可选叠加向量相似度）+ 纪念盒（原话不改写）
  */
 
+import { tokenizeForFts } from './store.mjs';
 import { cosineSimilarity, normalizeVector, unpackVector } from './topics.mjs';
 
 const SPLIT_RE = /[\s,，。！？?!、；;：:"'“”‘’()（）[\]【】《》\-_/]+/;
@@ -17,7 +18,7 @@ const CJK_RE = /[\u4e00-\u9fff]{2,}/g;
 
 function extractQueryFeatures(query) {
   const clean = String(query || '').trim().toLowerCase();
-  if (!clean) return { clean: '', tokens: [], bigrams: [] };
+  if (!clean) return { clean: '', tokens: [], bigrams: [], ftsQuery: '' };
 
   const tokens = [...new Set(
     clean.split(SPLIT_RE).map((t) => t.trim()).filter((t) => t.length >= 2)
@@ -31,7 +32,13 @@ function extractQueryFeatures(query) {
     }
   }
 
-  return { clean, tokens, bigrams: [...bigramSet] };
+  // 构建安全的 FTS5 OR 查询串（转义双引号，最多取 24 个去重词元）
+  const ftsTerms = [...new Set(tokenizeForFts(clean).split(/\s+/).filter(Boolean))].slice(0, 24);
+  const ftsQuery = ftsTerms
+    .map((t) => `"${t.replace(/"/g, '""')}"`)
+    .join(' OR ');
+
+  return { clean, tokens, bigrams: [...bigramSet], ftsQuery };
 }
 
 function scoreTextMatch(haystack, features) {
@@ -85,7 +92,7 @@ function buildSnippet(text, features, maxLen = 220) {
 }
 
 /**
- * 极简冷区只读查询（冷区周信 + 冷区话题 + 纪念盒）
+ * 极简冷区只读查询（SQLite FTS5 CJK Bigram 候选召回 + 精排 + 可选向量加分）
  */
 export function recallMemory(store, query, {
   scope = 'general',
@@ -110,11 +117,46 @@ export function recallMemory(store, query, {
     };
   }
 
-  // 1. 查冷区周信
-  const coldLetters = store.listWeeklyLetters(scope, 'cold');
-  const letters = coldLetters
-    .map((letter) => {
+  // 1. 通过派生 FTS5 索引做 O(log N) 候选召回
+  const ftsHits = features.ftsQuery ? store.searchRecallFts(scope, features.ftsQuery, 40) : [];
+  const letterMap = new Map();
+  const topicMap = new Map();
+  const keepsakeMap = new Map();
+
+  for (const hit of ftsHits) {
+    const bm25Bonus = Math.max(0.2, 2.0 / (1 + Math.abs(Number(hit.rank) || 0)));
+    if (hit.kind === 'weekly_letter') {
+      const row = store.getWeeklyLetter(hit.target_id);
+      if (row && row.tier === 'cold' && row.scope === scope) {
+        letterMap.set(row.id, { row, bm25Bonus });
+      }
+    } else if (hit.kind === 'topic') {
+      const row = store.getTopic(hit.target_id);
+      if (row && row.tier === 'cold' && row.scope === scope) {
+        topicMap.set(row.id, { row, bm25Bonus });
+      }
+    } else if (hit.kind === 'keepsake') {
+      const row = store.getKeepsake(hit.target_id);
+      if (row && row.scope === scope) {
+        keepsakeMap.set(row.id, { row, bm25Bonus });
+      }
+    }
+  }
+
+  // 若外部传入了向量，把冷区话题纳入向量召回候选
+  if (normVec) {
+    for (const row of store.listTopics(scope, 'cold')) {
+      if (!topicMap.has(row.id)) {
+        topicMap.set(row.id, { row, bm25Bonus: 0 });
+      }
+    }
+  }
+
+  // 2. 精排冷区周信
+  const letters = [...letterMap.values()]
+    .map(({ row: letter, bm25Bonus }) => {
       const score =
+        bm25Bonus +
         scoreTextMatch(letter.week_label, features) * 1.2 +
         scoreTextMatch(letter.letter_text, features) +
         scoreTextMatch(letter.her_words, features) * 1.3;
@@ -128,11 +170,11 @@ export function recallMemory(store, query, {
     .sort((a, b) => b.score - a.score || b.letter.created_at - a.letter.created_at)
     .slice(0, maxLetters);
 
-  // 2. 查冷区话题（文本匹配 + 可选向量相似度）
-  const coldTopics = store.listTopics(scope, 'cold');
-  const topics = coldTopics
-    .map((topic) => {
+  // 3. 精排冷区话题（FTS5 BM25 + 文本覆盖 + 可选向量相似度）
+  const topics = [...topicMap.values()]
+    .map(({ row: topic, bm25Bonus }) => {
       let score =
+        bm25Bonus +
         scoreTextMatch(topic.title, features) * 1.5 +
         scoreTextMatch(topic.card, features) +
         scoreTextMatch(topic.value_evidence, features);
@@ -147,11 +189,11 @@ export function recallMemory(store, query, {
     .sort((a, b) => b.score - a.score || b.topic.updated_at - a.topic.updated_at)
     .slice(0, maxTopics);
 
-  // 3. 查纪念盒（原话完整保留）
-  const allKeepsakes = store.listKeepsakes(scope);
-  const keepsakes = allKeepsakes
-    .map((keepsake) => {
+  // 4. 精排纪念盒（原话完整保留）
+  const keepsakes = [...keepsakeMap.values()]
+    .map(({ row: keepsake, bm25Bonus }) => {
       const score =
+        bm25Bonus +
         scoreTextMatch(keepsake.title, features) * 1.5 +
         scoreTextMatch(keepsake.quotes, features) * 1.3 +
         scoreTextMatch(keepsake.her_feeling, features);

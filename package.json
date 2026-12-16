@@ -1,6 +1,6 @@
 {
   "name": "tidemem",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "TideMem（潮汐记忆）：面向伴侣型 AI 的话题工作集与主观代谢记忆系统",
   "type": "module",
   "scripts": {
