@@ -273,13 +273,13 @@ export function refreshStaleImpressions(store, { scope = 'general', nowMs = Date
 
 /**
  * 渲染 L2 印象层给主模型上下文（最多 12 条，含透明修订痕迹）
+ * 热路径保持纯只读：stale 状态在内存中即时判定，持久化标记统一交由 runDailyMaintenance()
  */
 export function renderImpressionsForContext(store, {
   scope = 'general',
   nowMs = Date.now(),
   limit = MAX_INJECTED_IMPRESSIONS
 } = {}) {
-  refreshStaleImpressions(store, { scope, nowMs });
   const rows = store.listImpressions(scope, ['active', 'maybe_changed', 'stale']).slice(0, limit);
   if (rows.length === 0) return { items: [], rendered: '' };
 
@@ -292,7 +292,8 @@ export function renderImpressionsForContext(store, {
     else if (r.source === 'user_ui') tags.push('他在编辑页亲手改过');
     else tags.push('他自己说过');
 
-    if (r.status === 'stale') tags.push('超过60天未验证，语气宜试探');
+    const isStale = r.status === 'stale' || (r.status === 'active' && nowMs - r.last_validated >= STALE_DAYS * DAY);
+    if (isStale) tags.push('超过60天未验证，语气宜试探');
     if (r.status === 'maybe_changed') tags.push('近期有反差，可能变了');
 
     let line = `- ${r.text}（${tags.join('；')}）`;
@@ -307,4 +308,80 @@ export function renderImpressionsForContext(store, {
     items: rows,
     rendered: `[她对他的主观印象 · L2（仅描述观察，不作为强制义务）]\n${lines.join('\n')}`
   };
+}
+
+/**
+ * 构建异步印象复核 Prompt（替代仅靠 8 条字面正则：把当前 ≤12 条印象喂给轻量模型 m，
+ * 由模型结合最新对话直接判断是否触发 correct / contradict / endorse）
+ */
+export function buildImpressionReviewPrompt({
+  recentTurns = '',
+  currentImpressions = []
+}) {
+  const listText = currentImpressions.length > 0
+    ? currentImpressions.map((imp) => `- id=${imp.id} | status=${imp.status} | text=${imp.text}`).join('\n')
+    : '（当前暂无活跃印象）';
+
+  return `请对照最新几轮对话，判断用户是否推翻、修正、反差或印证了以下某条已有印象。
+原则：宁缺毋滥；只有明确有依据时才输出动作，否则返回 {"actions":[]}。
+
+【当前 L2 印象清单】
+${listText}
+
+【最新对话片段】
+${String(recentTurns || '').trim()}
+
+请只输出 JSON：
+{"actions":[{"type":"correct|contradict|endorse","id":"已有印象id","new_text":"仅 correct 时填写新表述","reason":"触发原因/用户原话依据"}]}`;
+}
+
+/**
+ * 解析并落地轻量模型 m 返回的印象复核动作
+ */
+export function applyImpressionReview(store, rawOutput, { nowMs = Date.now() } = {}) {
+  const text = String(rawOutput || '').trim();
+  const s = text.indexOf('{');
+  const e = text.lastIndexOf('}');
+  if (s < 0 || e <= s) return { ok: false, applied: [] };
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text.slice(s, e + 1));
+  } catch {
+    return { ok: false, applied: [] };
+  }
+
+  const actions = Array.isArray(parsed?.actions) ? parsed.actions : [];
+  const applied = [];
+
+  for (const act of actions) {
+    if (!act || !act.id || !store.getImpression(act.id)) continue;
+    if (act.type === 'correct' && typeof act.new_text === 'string' && act.new_text.trim()) {
+      const updated = correctImpression(store, {
+        id: act.id,
+        newText: act.new_text,
+        actor: 'user_chat',
+        reason: act.reason || '',
+        note: '异步印象复核自动纠偏',
+        nowMs
+      });
+      applied.push({ type: 'correct', id: act.id, status: updated.status });
+    } else if (act.type === 'contradict') {
+      const updated = recordContradiction(store, {
+        id: act.id,
+        note: act.reason || '',
+        nowMs
+      });
+      if (updated) applied.push({ type: 'contradict', id: act.id, status: updated.status });
+    } else if (act.type === 'endorse') {
+      const updated = endorseImpression(store, {
+        id: act.id,
+        actor: 'user_chat',
+        nowMs
+      });
+      applied.push({ type: 'endorse', id: act.id, status: updated.status });
+    }
+  }
+
+  return { ok: true, applied };
 }

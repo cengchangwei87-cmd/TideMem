@@ -290,6 +290,45 @@ export function upgradeTopicValue(store, { id, evidence, actor = 'her', nowMs = 
 }
 
 /**
+ * 借鉴 Google Titans「惊奇度（Surprise）」思想的情感价值自动升级评估：
+ * 将深夜倾诉、强烈自述情绪、首次分享秘密、明确承诺、触发印象修订等高情感冲击信号
+ * 量化为惊奇度分值；达到阈值时自动调用 upgradeTopicValue（仍强制校验用户原话证据）。
+ */
+export function evaluateSurpriseUpgrade(store, {
+  id,
+  signals = {},
+  evidence = '',
+  actor = 'her',
+  nowMs = Date.now()
+}) {
+  const topic = store.getTopic(id);
+  if (!topic) return { ok: false, upgraded: false, reason: 'not_found', surpriseScore: 0 };
+  if (topic.value_class === 'important') {
+    return { ok: true, upgraded: false, reason: 'already_important', surpriseScore: 0, topic };
+  }
+
+  let score = 0;
+  const reasons = [];
+  if (signals.explicitPromise) { score += 2.0; reasons.push('明确承诺/设限'); }
+  if (signals.triggeredImpressionEdit) { score += 2.0; reasons.push('触发印象修订'); }
+  if (signals.strongSelfEmotion) { score += 1.5; reasons.push('强烈自述情绪'); }
+  if (signals.firstSecret) { score += 1.5; reasons.push('首次分享私密心事'); }
+  if (signals.lateNightConfiding) { score += 1.0; reasons.push('深夜深度倾诉'); }
+
+  if (score < 2.0) {
+    return { ok: true, upgraded: false, reason: 'below_surprise_threshold', surpriseScore: score, reasons };
+  }
+
+  const res = upgradeTopicValue(store, { id, evidence, actor, nowMs });
+  return {
+    ...res,
+    upgraded: Boolean(res.ok),
+    surpriseScore: score,
+    reasons
+  };
+}
+
+/**
  * 小模型 m 增量改写话题卡片（不改排名、不删冷区）
  */
 export function updateTopicCard(store, { id, title = null, card, nowMs = Date.now() }) {
@@ -360,23 +399,35 @@ export function mergeTopics(store, { targetId, sourceId, mergedCard = null, nowM
 
 // -------------------- 上下文渲染 --------------------
 /**
- * 按激活值降序渲染 L3 工作集卡片（粗略按 1.5 字符 ≈ 1 token 控预算，保底前 5 张）
+ * 按激活值降序渲染 L3 工作集卡片（将 K=16 维护池与每轮常驻注入量解耦：
+ * 优先保证本轮命中的 focusTopicIds 完整展示，其余按 ACT-R 激活值取 Top-maxCards 精简注入）
  */
 export function renderWorkingSetForContext(store, {
   scope = 'general',
-  maxChars = 2200,
-  minCards = 5
+  maxChars = 1400,
+  minCards = 3,
+  maxCards = 6,
+  focusTopicIds = []
 } = {}) {
   const working = store.listTopics(scope, 'working');
   if (working.length === 0) {
     return { items: [], activeTopicIds: [], rendered: '' };
   }
 
+  const focusSet = new Set(focusTopicIds);
+  const ordered = [
+    ...working.filter((t) => focusSet.has(t.id)),
+    ...working.filter((t) => !focusSet.has(t.id))
+  ];
+
   const selected = [];
   let usedChars = 0;
-  for (const t of working) {
+  for (const t of ordered) {
+    if (selected.length >= maxCards) break;
     const badge = t.value_class === 'important' ? '★' : '';
-    const line = `- 【${badge}${t.title}】${t.card}`;
+    const isFocused = focusSet.has(t.id);
+    const cardText = !isFocused && t.card.length > 160 ? `${t.card.slice(0, 160).trim()}……` : t.card;
+    const line = `- 【${badge}${t.title}】${cardText}`;
     if (selected.length >= minCards && usedChars + line.length > maxChars) break;
     selected.push({ topic: t, line });
     usedChars += line.length;

@@ -267,11 +267,14 @@ export function rollbackNarrative(store, { id, actor = 'user_ui', reason = '', n
 
 /**
  * 以第一人称渲染「她自己的记忆理解」给上下文（放在她看“关于你的印象/话题”之前）
+ * 支持传入 journalAfterMs（通常为最新活跃周信的 created_at），避免把已提炼进周信的旧手记重复塞进上下文。
  */
 export function renderSelfUnderstandingForContext(store, {
   scope = 'general',
   maxNarratives = MAX_RENDERED_NARRATIVES,
-  recentJournalLimit = 2
+  recentJournalLimit = 2,
+  journalAfterMs = 0,
+  journalMaxChars = 240
 } = {}) {
   const effective = store.listEffectiveSelfNarratives(scope);
   // 若同一个 narrative_key 同时有 active 与 trial，优先展示 trial 并附带上一版对照，防止分裂
@@ -282,7 +285,9 @@ export function renderSelfUnderstandingForContext(store, {
     }
   }
   const selected = [...byKey.values()].slice(0, maxNarratives);
-  const journals = store.listRecentSelfJournals(scope, recentJournalLimit);
+  const journals = journalAfterMs > 0
+    ? store.listSelfJournalsSince(scope, journalAfterMs, recentJournalLimit)
+    : store.listRecentSelfJournals(scope, recentJournalLimit);
 
   const lines = [];
   for (const n of selected) {
@@ -299,7 +304,12 @@ export function renderSelfUnderstandingForContext(store, {
   }
   if (journals.length > 0) {
     // 尊重共筑想象：不再给“陪吃面/一起看海”贴扫兴的 [存疑/未实地发生] 警告标签
-    const jLines = journals.map((j) => `- ${j.entry_text}`);
+    const jLines = journals.map((j) => {
+      const txt = j.entry_text.length > journalMaxChars
+        ? `${j.entry_text.slice(0, journalMaxChars).trim()}……`
+        : j.entry_text;
+      return `- ${txt}`;
+    });
     sections.push(`[我最近自己写下的反刍手记]\n${jLines.join('\n')}`);
   }
 

@@ -27,7 +27,8 @@ export function assembleTideMemContext(store, {
   extraActiveTopicIds = [],
   nowMs = Date.now(),
   tzOffsetMinutes = 480,
-  workingSetMaxChars = 2200,
+  workingSetMaxChars = 1400,
+  workingSetMaxCards = 6,
   letterMaxChars = 1600
 }) {
   // 纯工具/任务型查询结构性短路，绝不误触私密回忆
@@ -40,16 +41,24 @@ export function assembleTideMemContext(store, {
       keepsakes: { fullItems: [], anniversaryItems: [], titleItems: [], rendered: '' },
       workingSet: { items: [], activeTopicIds: [], rendered: '' },
       l0: { rendered: '' },
+      staticPrefix: '',
+      dynamicContext: '',
       memoryPrefix: '',
       turnTail: ''
     };
   }
 
   const weeklyLetter = renderWeeklyLetterForContext(store, { scope, maxChars: letterMaxChars });
-  const selfView = renderSelfUnderstandingForContext(store, { scope });
+  // 仅注入最新周信之后写下的新手记，避免与周信内容语义重叠
+  const selfView = renderSelfUnderstandingForContext(store, {
+    scope,
+    journalAfterMs: weeklyLetter.letter?.created_at || 0
+  });
   const workingSet = renderWorkingSetForContext(store, {
     scope,
-    maxChars: workingSetMaxChars
+    maxChars: workingSetMaxChars,
+    maxCards: workingSetMaxCards,
+    focusTopicIds: extraActiveTopicIds
   });
   const activeTopicIds = [...new Set([...workingSet.activeTopicIds, ...extraActiveTopicIds])];
 
@@ -62,13 +71,21 @@ export function assembleTideMemContext(store, {
   });
   const l0 = buildL0ContextBlock(store, { branchId, scope, nowMs, tzOffsetMinutes });
 
-  const headerBlocks = [
+  // 按变化频率分层，最大化 Prompt Cache 前缀缓存命中率：
+  //  - staticPrefix：日/周级稳定内容（周信 + 第一人称自我叙事 + L2 印象）
+  //  - dynamicContext：轮次级动态内容（L1 联动纪念盒 + L3 活跃话题工作集）
+  const staticPrefix = [
     weeklyLetter.rendered,
     selfView.rendered,
-    impressions.rendered,
+    impressions.rendered
+  ].filter(Boolean).join('\n\n');
+
+  const dynamicContext = [
     keepsakes.rendered,
     workingSet.rendered
-  ].filter(Boolean);
+  ].filter(Boolean).join('\n\n');
+
+  const memoryPrefix = [staticPrefix, dynamicContext].filter(Boolean).join('\n\n');
 
   return {
     taskShortCircuited: false,
@@ -78,8 +95,12 @@ export function assembleTideMemContext(store, {
     keepsakes,
     workingSet,
     l0,
-    /** 放在人设/P0 之后、近期对话之前的稳定记忆区 */
-    memoryPrefix: headerBlocks.join('\n\n'),
+    /** 日/周级稳定记忆前缀（推荐紧跟人设/P0，吃满 Prompt Cache） */
+    staticPrefix,
+    /** 轮次级动态记忆区（随当前话题浮沉变化） */
+    dynamicContext,
+    /** 兼容字段：staticPrefix + dynamicContext 合并后的完整记忆前缀 */
+    memoryPrefix,
     /** 放在近期对话末尾、紧贴用户新消息的当下信号区 */
     turnTail: l0.rendered
   };

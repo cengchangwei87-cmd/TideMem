@@ -1,4 +1,4 @@
-# TideMem（潮汐记忆）v0.6.0
+# TideMem（潮汐记忆）v0.7.0
 
 > **数据库回答「发生了什么」，信回答「那段时间是什么温度」。**
 > 常聊的话题随涨潮浮在眼前，琐事随退潮体面沉入海底；细节会模糊，但对你的理解越来越厚；她以第一人称写信给未来的自己，记什么、记错了怎么改，由两个人共同决定。
@@ -29,13 +29,17 @@ TideMem/
 │   ├── keepsakes.mjs              # L1 双方平等权限海边纪念盒（原话永不改写）
 │   ├── topics.mjs                 # L3 ACT-R 话题工作集（去语气防黑洞 + 滞回 + 冷区找回）
 │   ├── self-compile.mjs           # 第一人称反刍手记 + 版本化自我编译与试用回滚
-│   ├── letters.mjs                # 古法日→周书信管线与温度优先注入
-│   └── context-assembler.mjs      # 统一上下文拼装器（温度与第一人称主体优先）
+│   ├── letters.mjs                # 古法日→周书信管线、温度优先注入与周信 Trial 复盘闭环
+│   ├── recall.mjs                 # 极简冷区只读查询（冷区周信 + 冷区话题 + 纪念盒）
+│   ├── maintenance.mjs            # 轻量每日维护（热路径剥离的过期近况清理与 60 天 stale 标记）
+│   ├── session-hygiene.mjs        # 短期上下文卫生层（隔离 OOC 客服腔与连续复读防中毒）
+│   ├── dreaming.mjs               # 离线巩固编排器（每日合碎片/复核 + 每周周信/Trial 决断/底片抽查）
+│   └── context-assembler.mjs      # 统一上下文拼装器（静/动态分层吃满 Prompt Cache + 温度优先）
 ├── scripts/
 │   ├── p0-replay.mjs              # P0 离线回放脚本（会话段 + 语义向量）
 │   ├── p0-v3-topic-replay.mjs     # P0-v3 去语气干货主题 + 氛围过滤回放
 │   └── export-anon-sequence.mjs   # 导出完全脱敏的话题时序 JSON
-└── test/                          # Node 原生单测（25 / 25 全通过）
+└── test/                          # Node 原生单测（33 / 33 全通过）
 ```
 
 ## 快速运行测试

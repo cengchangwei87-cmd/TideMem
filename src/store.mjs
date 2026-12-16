@@ -505,6 +505,18 @@ export class TideMemStore {
       .all(scope, limit);
   }
 
+  listSelfJournalsSince(scope = 'general', sinceMs = 0, limit = 10) {
+    return this.db
+      .prepare('SELECT * FROM self_journal WHERE scope = ? AND created_at > ? ORDER BY created_at DESC LIMIT ?')
+      .all(scope, sinceMs, limit);
+  }
+
+  listPendingTrialNarratives(scope = 'general') {
+    return this.db
+      .prepare("SELECT * FROM self_narratives WHERE scope = ? AND status = 'trial' ORDER BY updated_at DESC")
+      .all(scope);
+  }
+
   getSelfNarrative(id) {
     return this.db.prepare('SELECT * FROM self_narratives WHERE id = ?').get(id) || null;
   }

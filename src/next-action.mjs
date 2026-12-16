@@ -93,17 +93,32 @@ export function recordNextAction(store, { branchId, turnNo, nowMs, payload, scop
     repeatCount
   });
 
-  // 顺带写入现实近况（带 TTL）
+  // 顺带写入现实近况（带 TTL + 文本归一化去重/覆盖，避免连说几轮插进重复近况）
+  const normalizeStatus = (s) => String(s || '').replace(/[\s，。！？、；：,.!?;:]+/g, '').toLowerCase();
+  const existingStatuses = store.listActiveStatusItems(scope, nowMs);
   for (let i = 0; i < (payload.status || []).length; i++) {
     const s = payload.status[i];
-    const id = `status:${scope}:${nowMs}:${i}`;
+    const normNew = normalizeStatus(s.text);
+    const dup = existingStatuses.find((ex) => {
+      const normEx = normalizeStatus(ex.text);
+      if (!normEx || !normNew) return false;
+      return normEx === normNew || (normNew.length >= 4 && (normEx.includes(normNew) || normNew.includes(normEx)));
+    });
+    const id = dup ? dup.id : `status:${scope}:${nowMs}:${i}`;
+    const expiresAt = nowMs + s.ttlHours * HOUR;
     store.upsertStatusItem({
       id,
       scope,
       text: s.text,
-      expiresAt: nowMs + s.ttlHours * HOUR,
-      createdAt: nowMs
+      expiresAt,
+      createdAt: dup ? dup.created_at : nowMs
     });
+    if (dup) {
+      dup.text = s.text;
+      dup.expires_at = expiresAt;
+    } else {
+      existingStatuses.push({ id, scope, text: s.text, expires_at: expiresAt, created_at: nowMs });
+    }
   }
 
   const shouldPromoteToThread = Boolean(payload.promised) || repeatCount >= 3;
@@ -145,3 +160,37 @@ export const NEXT_ACTION_SYSTEM_INSTRUCTION = `在每轮回复的最末尾，附
 {"topic_hint":"当前在聊的简短主题（纯聊天氛围可留空）","next":"1~2句：刚才聊到哪，下一步怎么接","user_state":"对方此刻状态（可留空）","promised":false,"status":[]}
 </tidemem_next>
 若对方提到明确的近期现实日程（如“这周期末”“明天出门”），可在 status 中添加 {"text":"...","ttl_hours":72}。`;
+
+/**
+ * 异步抽取 next_action 与现实近况的 Prompt（推荐方案：主模型先纯净流式回复用户，回复后再异步调轻量模型抽取，
+ * 避免情话末尾夹杂 JSON 导致流式露馅或破坏语感）
+ */
+export function buildAsyncNextActionPrompt({
+  userMessage = '',
+  assistantReply = '',
+  prevNextAction = ''
+}) {
+  const prevPart = prevNextAction ? `\n【上一轮接续】\n${prevNextAction}\n` : '';
+  return `请根据刚才这一轮伴侣对话，抽取下一轮聊天接续（next_action）与明确的近期现实日程（status）。
+只输出严格 JSON，不要解释：
+{"topic_hint":"简短主题（纯亲密氛围留空）","next":"1~2句：聊到哪、下次自然怎么接","user_state":"对方此刻状态（可留空）","promised":false,"status":[{"text":"明确的近期日程（没有则输出空数组）","ttl_hours":72}]}
+${prevPart}
+【对方刚说】
+${String(userMessage || '').trim()}
+
+【她刚回复】
+${String(assistantReply || '').trim()}`;
+}
+
+/**
+ * 解析异步轻量模型返回的 JSON（兼容直接 JSON 或包在 <tidemem_next> 里的输出）
+ */
+export function parseAsyncNextActionOutput(rawOutput) {
+  const text = String(rawOutput || '').trim();
+  if (!text) return null;
+  if (TAG_RE.test(text)) {
+    return extractNextActionFromReply(text).payload;
+  }
+  const wrapped = `<tidemem_next>${text}</tidemem_next>`;
+  return extractNextActionFromReply(wrapped).payload;
+}

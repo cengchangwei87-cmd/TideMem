@@ -26,9 +26,9 @@ const REALITY_POLARITY_PAIRS = [
   { neg: /(戒辣|不吃辣|不能吃辣|不敢吃辣)/, flippedPos: /(现在很爱吃辣|无辣不欢)/, label: '饮食禁忌极性反转' }
 ];
 
-// 3. 任务型查询硬隔离
+// 3. 任务型查询硬隔离（仅拦截强技术/代码/运维/工具请求，避免误杀伴侣撒娇或生活小事）
 export const TASK_QUERY_RE =
-  /^(帮我?查|请帮|写一段|写个|算一下|翻译|生成|比较一下|解释一下|如何解决|怎么修|什么是)|(.{0,6}(正则|报错|SQL|API|脚本|汇率|时刻表|Dockerfile|nginx|522))/i;
+  /(正则|报错|stack\s*trace|exception|\bSQL\b|\bAPI\b|脚本|代码|函数|接口|Dockerfile|nginx|\bgit\b|\bnpm\b|\bpython\b|\btypescript\b|\blinux\b|\bshell\b|\bcurl\b|\bjson\b|\byaml\b|\b(?:404|500|502|503|522)\b|\bCORS\b|debug|refactor)|^(?:请?帮我?)?(算一下|翻译(一下|成)|查一下?(汇率|时刻表))/i;
 
 export function isTaskQuery(text) {
   return TASK_QUERY_RE.test(String(text || '').trim());
@@ -85,4 +85,20 @@ export function runImmuneGate({ sourceText = '', compiledText = '' }) {
   if (!pol.ok) return pol;
 
   return { ok: true };
+}
+
+/**
+ * 构建离线语义一致性复核 Prompt（替代不断堆砌硬编码极性正则，用于 Dreaming 编译复核）
+ */
+export function buildConsistencyCheckPrompt({ sourceText = '', compiledText = '' }) {
+  return `请核对“编译后的自我理解”是否与“原始手记/对话素材”存在现实硬事实反转（例如把没考完写成考完了、把戒辣写成爱吃辣）。
+注意：共筑的情感想象（如陪吃面、一起看海、拥抱安抚）属于正常情感体验，绝不判定为矛盾。
+
+【原始素材】
+${String(sourceText || '').trim()}
+
+【编译提案】
+${String(compiledText || '').trim()}
+
+请只输出 JSON：{"ok":true|false,"reason":"若为 false 说明哪条现实硬事实被写反，否则留空"}`;
 }

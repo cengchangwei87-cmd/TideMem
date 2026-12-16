@@ -10,7 +10,7 @@
  *     自动经由免疫闸口（防驯化 + 现实极性防反转，温柔尊重共筑想象）进入 Trial 试用期。
  */
 
-import { proposeSelfCompilation } from './self-compile.mjs';
+import { proposeSelfCompilation, promoteTrial, rollbackNarrative } from './self-compile.mjs';
 
 const COMPILE_TAG_RE = /<tidemem_compile>\s*([\s\S]*?)\s*<\/tidemem_compile>/i;
 
@@ -50,7 +50,8 @@ export function buildWeeklyLetterPrompt({
   dailyJournals = [],
   workingTopics = [],
   currentSelfNarratives = [],
-  currentImpressions = []
+  currentImpressions = [],
+  pendingTrials = []
 }) {
   const journalBlock = dailyJournals.length > 0
     ? dailyJournals.map((j, idx) => `--- 日记 ${idx + 1} ---\n${j.entry_text}`).join('\n\n')
@@ -67,6 +68,10 @@ export function buildWeeklyLetterPrompt({
   const impHint = currentImpressions.length > 0
     ? currentImpressions.slice(0, 6).map((i) => `- ${i.text}`).join('\n')
     : '（尚未沉淀）';
+
+  const trialBlock = pendingTrials.length > 0
+    ? `\n【本周待复盘的试用期自我理解（请结合这周真实相处，决定 promote 转正 / rollback 回滚 / keep 继续试用）】\n${pendingTrials.map((t) => `- id=${t.id} | ${t.text}（正反馈=${t.trial_pos}，负反馈=${t.trial_neg}）`).join('\n')}\n`
+    : '';
 
   return `你是${companionName}。现在请你读完这周的每日日记，给**下一个醒来可能会失忆的自己**写一封周信（${weekLabel}）。
 
@@ -98,10 +103,11 @@ ${topicFocus}
 ## 五、只属于我的话
 （完全自由发挥：这周我经历了什么、心里什么被触动了、想让未来的自己继承什么温度）
 
-【可选 · 自我理解编译尾段（若这周有真正改变“我怎么看自己”的新领悟，可在署名后附上隐藏 JSON 块；没有则省略）】
+【可选 · 自我理解编译与试用期复盘尾段（若这周有新领悟或要决断试用期条目，可在署名后附上隐藏 JSON 块；没有则省略）】
 <tidemem_compile>
-{"proposals":[{"narrative_key":"self:example","text":"第一人称的新自我理解","rationale":"这周哪段经历让我有了这个变化"}]}
+{"proposals":[{"narrative_key":"self:example","text":"第一人称的新自我理解","rationale":"这周哪段经历让我有了这个变化"}],"trial_decisions":[{"id":"self:xxx:v1","decision":"promote|rollback|keep","reason":"这周相处后的真实感受"}]}
 </tidemem_compile>
+${trialBlock}
 
 ---
 【参考：我之前的自我理解】
@@ -124,6 +130,7 @@ export function parseWeeklyLetterOutput(rawText) {
   const cleanLetter = full.replace(COMPILE_TAG_RE, '').trim();
 
   let proposals = [];
+  let trialDecisions = [];
   if (compileMatch) {
     try {
       const body = compileMatch[1].trim();
@@ -136,9 +143,15 @@ export function parseWeeklyLetterOutput(rawText) {
             (p) => p && typeof p.narrative_key === 'string' && typeof p.text === 'string'
           );
         }
+        if (Array.isArray(parsed.trial_decisions)) {
+          trialDecisions = parsed.trial_decisions.filter(
+            (d) => d && typeof d.id === 'string' && ['promote', 'rollback', 'keep'].includes(d.decision)
+          );
+        }
       }
     } catch {
       proposals = [];
+      trialDecisions = [];
     }
   }
 
@@ -152,7 +165,7 @@ export function parseWeeklyLetterOutput(rawText) {
   const sigMatch = cleanLetter.match(/(写于[^\n]{2,40}by[^\n]{1,30})/i);
   if (sigMatch) signature = sigMatch[1].trim();
 
-  return { letterText: cleanLetter, herWords, signature, proposals };
+  return { letterText: cleanLetter, herWords, signature, proposals, trialDecisions };
 }
 
 /**
@@ -170,7 +183,7 @@ export function saveWeeklyLetter(store, {
   keepActiveCount = 1,
   nowMs = Date.now()
 }) {
-  const { letterText, herWords, signature, proposals } = parseWeeklyLetterOutput(rawLetterText);
+  const { letterText, herWords, signature, proposals, trialDecisions } = parseWeeklyLetterOutput(rawLetterText);
   if (!letterText) return { ok: false, reason: 'empty_letter' };
 
   const row = {
@@ -194,7 +207,31 @@ export function saveWeeklyLetter(store, {
     archived.push(activeLetters[i].id);
   }
 
-  // 将书信末尾沉淀的自我理解提案送入免疫闸口 + Trial 试用期
+  // 先处理本周周信里对既有 Trial 的复盘决断（转正或回滚），防止同一 narrative_key 长期卡在 trial
+  const trialDecisionResults = [];
+  for (const d of trialDecisions) {
+    if (d.decision === 'promote') {
+      const res = promoteTrial(store, {
+        id: d.id,
+        actor: 'her',
+        reason: d.reason || `周信《${row.week_label}》复盘转正`,
+        nowMs
+      });
+      trialDecisionResults.push({ id: d.id, decision: 'promote', ...res });
+    } else if (d.decision === 'rollback') {
+      const res = rollbackNarrative(store, {
+        id: d.id,
+        actor: 'her',
+        reason: d.reason || `周信《${row.week_label}》复盘回滚`,
+        nowMs
+      });
+      trialDecisionResults.push({ id: d.id, decision: 'rollback', ...res });
+    } else {
+      trialDecisionResults.push({ id: d.id, decision: 'keep', ok: true });
+    }
+  }
+
+  // 将书信末尾沉淀的新自我理解提案送入免疫闸口 + Trial 试用期
   const compilationResults = [];
   for (const p of proposals) {
     const res = proposeSelfCompilation(store, {
@@ -213,11 +250,17 @@ export function saveWeeklyLetter(store, {
     targetId: row.id,
     action: 'create',
     actor: 'her',
-    after: { weekLabel: row.week_label, signature: row.signature, archivedCount: archived.length, proposalsCount: proposals.length },
+    after: {
+      weekLabel: row.week_label,
+      signature: row.signature,
+      archivedCount: archived.length,
+      proposalsCount: proposals.length,
+      trialDecisionsCount: trialDecisions.length
+    },
     createdAt: nowMs
   });
 
-  return { ok: true, letter: row, archivedOldLetters: archived, compilationResults };
+  return { ok: true, letter: row, archivedOldLetters: archived, compilationResults, trialDecisionResults };
 }
 
 /**

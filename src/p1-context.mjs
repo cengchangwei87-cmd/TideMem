@@ -21,8 +21,7 @@ export function buildL0ContextBlock(store, {
     tzOffsetMinutes
   });
 
-  // 清理并读取未过期的现实近况
-  store.pruneExpiredStatusItems(nowMs);
+  // 热路径只读：查询时已按 expires_at > nowMs 过滤，物理清理统一交由 runDailyMaintenance()
   const activeStatuses = store.listActiveStatusItems(scope, nowMs);
 
   const nextRecord = store.getNextAction(branchId);
