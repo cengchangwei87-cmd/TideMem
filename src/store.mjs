@@ -246,6 +246,8 @@ export class TideMemStore {
     this._ensureColumn('topics', 'founding_text', 'TEXT');
     this._ensureColumn('topic_hits', 'emotion_score', 'REAL DEFAULT 0.0');
     this._ensureColumn('topics', 'merged_into', 'TEXT');
+    // TM-09：上次刷新卡片时的质心快照，用于检测渐进漂移
+    this._ensureColumn('topics', 'card_centroid', 'BLOB');
   }
 
   /** 仅当列不存在时添加（SQLite 不支持 IF NOT EXISTS，手动检测） */
@@ -626,8 +628,8 @@ export class TideMemStore {
         INSERT INTO topics (
           id, scope, title, card, centroid, value_class, value_evidence,
           tier, activation, below_k_turns, revive_count, created_at, updated_at,
-          founding_seq, founding_text, merged_into
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          founding_seq, founding_text, merged_into, card_centroid
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title = excluded.title,
           card = excluded.card,
@@ -639,7 +641,8 @@ export class TideMemStore {
           below_k_turns = excluded.below_k_turns,
           revive_count = excluded.revive_count,
           updated_at = excluded.updated_at,
-          merged_into = COALESCE(excluded.merged_into, merged_into)
+          merged_into = COALESCE(excluded.merged_into, merged_into),
+          card_centroid = COALESCE(excluded.card_centroid, card_centroid)
       `)
       .run(
         row.id,
@@ -657,7 +660,8 @@ export class TideMemStore {
         row.updated_at,
         row.founding_seq ?? null,
         row.founding_text ?? null,
-        row.merged_into ?? null
+        row.merged_into ?? null,
+        row.card_centroid ?? null
       );
     if (row.tier === 'cold') {
       this._upsertRecallFts({

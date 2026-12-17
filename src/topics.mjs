@@ -417,22 +417,23 @@ export function recordTopicTurn(store, {
     });
   }
 
-  // TM-09：卡片失鲜检测 — 本轮质心发生更新的话题中，质心与初始/卡片语义偏离过大时标记待刷新。
-  // 口径：以本轮更新后的质心 vs 更新前质心的余弦相似度衡量漂移幅度，超过
-  //       centroidStalenessThreshold（1 - cosine > 0.25）时加入 staleCardTopicIds。
+  // TM-09：卡片失鲜检测 — 话题质心与上次刷新卡片时的快照（card_centroid）偏离过大时，
+  // 标记待刷新。口径改为渐进漂移：当前质心 vs card_centroid（上次写卡时存入），
+  // 而不是与本轮更新前质心比（单轮 eta=0.1 更新后余弦几乎不可能跌破阈值）。
   const staleCardTopicIds = [];
   for (const { id } of centroidUpdated) {
     const t = store.getTopic(id);
     if (!t) continue;
     const cur = unpackVector(t.centroid);
-    // 无存档原向量时跳过（新建话题无漂移可言）
-    if (!originalCentroids.has(id)) continue;
-    const orig = originalCentroids.get(id);
+    // 没有 card_centroid 快照（新建话题或从未刷新过卡片）→ 跳过
+    if (!t.card_centroid || t.card_centroid.byteLength === 0) continue;
+    const snap = unpackVector(t.card_centroid);
+    if (!snap || snap.length !== cur.length) continue;
     let dot = 0, n1 = 0, n2 = 0;
     for (let i = 0; i < cur.length; i++) {
-      dot += cur[i] * orig[i];
+      dot += cur[i] * snap[i];
       n1 += cur[i] * cur[i];
-      n2 += orig[i] * orig[i];
+      n2 += snap[i] * snap[i];
     }
     const cos = (n1 > 0 && n2 > 0) ? dot / Math.sqrt(n1 * n2) : 0;
     if (1 - cos > config.centroidStalenessThreshold) {
@@ -522,6 +523,8 @@ export function updateTopicCard(store, { id, title = null, card, nowMs = Date.no
     ...topic,
     title: title ? title.trim().slice(0, 40) : topic.title,
     card: String(card || '').trim().slice(0, 600),
+    // 刷新卡片时把当前质心快照存入 card_centroid，供 TM-09 检测渐进漂移
+    card_centroid: topic.centroid,
     updated_at: nowMs
   };
   store.upsertTopic(updated);
