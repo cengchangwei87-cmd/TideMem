@@ -7,6 +7,13 @@
  *  - ACT-R 基础激活：A_i = ln(Σ w_j * t_j^(-d(V_i)))，日常 d=0.5，重要 d=0.3
  *  - 去语气保护：纯亲密氛围段（atmosphereOnly）不进 L3 工作集
  *  - 冷区自动找回（无需确认）+ 0.5 纠错加权 + 关联扩散 0.3
+ *
+ * 已修复缺陷：
+ *  - TM-05：冷区强匹配截取 — 仅当工作区弱命中（0.68 ≤ Sw < 0.72）且冷区优势 ≥ 0.08 时
+ *           改走冷区复活路径；强匹配（Sw ≥ 0.72）维持原策略，不再因工作区弱命中截走冷区强匹配。
+ *  - TM-02：双话题质心趋同 — 多命中时激活与学习分离；只有主话题（最高相似度）领先
+ *           次话题 ≥ 0.08 时才更新主话题质心；接近打平的情况均不更新，防止共享输入导致
+ *           两个独立话题的质心趋同到接近 1.0。
  */
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -133,16 +140,69 @@ export function recordTopicTurn(store, {
   let created = null;
 
   if (workingScored.length > 0) {
-    for (const { topic, sim } of workingScored) {
-      const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta);
-      store.upsertTopic({
-        ...topic,
-        centroid: packVector(nextCentroid),
-        below_k_turns: 0,
-        updated_at: nowMs
-      });
-      store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user' });
-      matched.push({ id: topic.id, title: topic.title, sim });
+    // TM-05 修复：弱命中（thetaHit ≤ Sw < thetaRevive）时，检查冷区是否有更强匹配
+    // 若冷区最佳 Sc ≥ thetaRevive 且 Sc − Sw ≥ 0.08，则放弃弱命中，走冷区复活路径
+    const strongestWorking = workingScored[0];
+    const Sw = strongestWorking.sim;
+    const isWeakHit = Sw < config.thetaRevive; // 0.68 ≤ Sw < 0.72
+
+    if (isWeakHit) {
+      const coldScored = coldTopics
+        .map((t) => ({ topic: t, sim: cosineSimilarity(vec, unpackVector(t.centroid)) }))
+        .filter((x) => x.sim >= config.thetaRevive)
+        .sort((a, b) => b.sim - a.sim)
+        .slice(0, 1);
+
+      if (coldScored.length > 0 && coldScored[0].sim - Sw >= 0.08) {
+        // 冷区强匹配优先：走复活路径，忽略弱命中的 working 话题
+        const { topic, sim } = coldScored[0];
+        const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta);
+        store.upsertTopic({
+          ...topic,
+          centroid: packVector(nextCentroid),
+          tier: 'working',
+          below_k_turns: 0,
+          revive_count: (topic.revive_count || 0) + 1,
+          updated_at: nowMs
+        });
+        store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user' });
+        store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: config.reviveWeight, source: 'revive' });
+        revived.push({ id: topic.id, title: topic.title, sim });
+        matched.push({ id: topic.id, title: topic.title, sim });
+        // 跳过常规 working 匹配逻辑（fall through to step 4）
+      } else {
+        // 弱命中但冷区无更强匹配，正常走 working 匹配
+        for (const { topic, sim } of workingScored) {
+          // TM-02 修复：只有主话题领先次话题 ≥ 0.08 才更新质心，接近打平均不更新
+          const shouldUpdateCentroid =
+            workingScored.length === 1 ||
+            workingScored[0].sim - (workingScored[1]?.sim ?? 0) >= 0.08;
+          if (shouldUpdateCentroid && topic.id === workingScored[0].topic.id) {
+            const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta);
+            store.upsertTopic({ ...topic, centroid: packVector(nextCentroid), below_k_turns: 0, updated_at: nowMs });
+          } else {
+            store.upsertTopic({ ...topic, below_k_turns: 0, updated_at: nowMs });
+          }
+          store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user' });
+          matched.push({ id: topic.id, title: topic.title, sim });
+        }
+      }
+    } else {
+      // 强命中（Sw ≥ thetaRevive）：正常更新，但 TM-02 仍需分离激活与学习
+      for (const { topic, sim } of workingScored) {
+        // 多命中时：只有最高相似度话题领先 ≥ 0.08 才更新质心
+        const shouldUpdateCentroid =
+          workingScored.length === 1 ||
+          workingScored[0].sim - (workingScored[1]?.sim ?? 0) >= 0.08;
+        if (shouldUpdateCentroid && topic.id === workingScored[0].topic.id) {
+          const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta);
+          store.upsertTopic({ ...topic, centroid: packVector(nextCentroid), below_k_turns: 0, updated_at: nowMs });
+        } else {
+          store.upsertTopic({ ...topic, below_k_turns: 0, updated_at: nowMs });
+        }
+        store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user' });
+        matched.push({ id: topic.id, title: topic.title, sim });
+      }
     }
   } else {
     // 2. 未命中 working，查 cold（自动冷区找回，无需确认）
