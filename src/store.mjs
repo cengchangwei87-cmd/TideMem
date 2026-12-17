@@ -623,6 +623,11 @@ export class TideMemStore {
   }
 
   upsertTopic(row) {
+    // INSERT 时：card_centroid 默认用 row.card_centroid ?? row.centroid（新建话题自动记为初始快照）
+    // UPDATE 时：card_centroid 只在调用方显式传了 row.card_centroid 时覆盖（如 updateTopicCard），
+    //           recordTopicTurn 更新质心时不传 card_centroid，ON CONFLICT 保持原有快照不变。
+    const insertCardCentroid = row.card_centroid ?? row.centroid ?? null;
+    const updateCardCentroid = row.card_centroid ?? null; // null → COALESCE 保留原值
     this.db
       .prepare(`
         INSERT INTO topics (
@@ -642,7 +647,7 @@ export class TideMemStore {
           revive_count = excluded.revive_count,
           updated_at = excluded.updated_at,
           merged_into = COALESCE(excluded.merged_into, merged_into),
-          card_centroid = COALESCE(excluded.card_centroid, card_centroid)
+          card_centroid = COALESCE(?, card_centroid)
       `)
       .run(
         row.id,
@@ -661,7 +666,8 @@ export class TideMemStore {
         row.founding_seq ?? null,
         row.founding_text ?? null,
         row.merged_into ?? null,
-        row.card_centroid ?? null
+        insertCardCentroid,
+        updateCardCentroid  // 对应 ON CONFLICT 里 COALESCE(?, card_centroid) 的参数
       );
     if (row.tier === 'cold') {
       this._upsertRecallFts({

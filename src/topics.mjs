@@ -221,9 +221,8 @@ export function recordTopicTurn(store, {
   const matched = [];
   const revived = [];
   let created = null;
-  // TM-09：记录本轮发生质心更新的话题 ID 及其更新前的质心（用于失鲜检测）
+  // TM-09：记录本轮发生质心更新的话题 ID（漂移检测改用 topics.card_centroid 快照比对）
   const centroidUpdated = []; // {id}
-  const originalCentroids = new Map(); // id -> Float32Array（更新前）
 
   if (workingScored.length > 0) {
     // TM-05 修复：弱命中（thetaHit ≤ Sw < thetaRevive）时，检查冷区是否有更强匹配
@@ -243,7 +242,6 @@ export function recordTopicTurn(store, {
         // 冷区强匹配优先：走复活路径，忽略弱命中的 working 话题
         const { topic, sim } = coldScored[0];
         const emoScore = scoreEmotion(dryTopic);
-        originalCentroids.set(topic.id, unpackVector(topic.centroid));
         const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta, config.maxCentroidShift);
         store.upsertTopic({
           ...topic,
@@ -268,7 +266,6 @@ export function recordTopicTurn(store, {
             workingScored.length === 1 ||
             workingScored[0].sim - (workingScored[1]?.sim ?? 0) >= 0.08;
           if (shouldUpdateCentroid && topic.id === workingScored[0].topic.id) {
-            originalCentroids.set(topic.id, unpackVector(topic.centroid));
             const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta, config.maxCentroidShift);
             store.upsertTopic({ ...topic, centroid: packVector(nextCentroid), below_k_turns: 0, updated_at: nowMs });
             centroidUpdated.push({ id: topic.id });
@@ -288,7 +285,6 @@ export function recordTopicTurn(store, {
           workingScored.length === 1 ||
           workingScored[0].sim - (workingScored[1]?.sim ?? 0) >= 0.08;
         if (shouldUpdateCentroid && topic.id === workingScored[0].topic.id) {
-          originalCentroids.set(topic.id, unpackVector(topic.centroid));
           const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta, config.maxCentroidShift);
           store.upsertTopic({ ...topic, centroid: packVector(nextCentroid), below_k_turns: 0, updated_at: nowMs });
           centroidUpdated.push({ id: topic.id });
@@ -310,7 +306,6 @@ export function recordTopicTurn(store, {
     if (coldScored.length > 0) {
       const { topic, sim } = coldScored[0];
       const emoScore4 = scoreEmotion(dryTopic);
-      originalCentroids.set(topic.id, unpackVector(topic.centroid));
       const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta, config.maxCentroidShift);
       store.upsertTopic({
         ...topic,
