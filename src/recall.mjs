@@ -16,13 +16,25 @@ import { cosineSimilarity, normalizeVector, unpackVector } from './topics.mjs';
 const SPLIT_RE = /[\s,，。！？?!、；;：:"'“”‘’()（）[\]【】《》\-_/]+/;
 const CJK_RE = /[\u4e00-\u9fff]{2,}/g;
 
+// 中文高频虚词/代词/助词：单独出现不构成记忆信号，过滤后避免“今天吃什么”这类
+// 日常短语把冷区旧话题硬塞进 dynamicContext。
+const STOPWORDS = new Set([
+  '我们', '你们', '他们', '她们', '自己', '什么', '怎么', '为什么', '这个', '那个',
+  '现在', '今天', '明天', '昨天', '然后', '但是', '所以', '可以', '觉得', '知道',
+  '一下', '有点', '还是', '就是', '已经', '可能', '应该', '不会', '没有', '一下',
+  '你好', '谢谢', '好吧', '好的', '随便', '再说', '等等', '之类', '好像', '反正',
+  '今天吃什么', '在吗', '干嘛', '怎么说', '什么意思', '你呢', '我呢', '再说吧'
+]);
+
 function extractQueryFeatures(query) {
   const clean = String(query || '').trim().toLowerCase();
-  if (!clean) return { clean: '', tokens: [], bigrams: [], ftsQuery: '' };
+  if (!clean) return { clean: '', tokens: [], bigrams: [], ftsQuery: '', signalTokens: [] };
 
-  const tokens = [...new Set(
+  const tokensAll = [...new Set(
     clean.split(SPLIT_RE).map((t) => t.trim()).filter((t) => t.length >= 2)
   )];
+  // 剔除停用词后的“信号词元”——全部是虚词时 signalTokens 为空，后续召回应放弃
+  const tokens = tokensAll.filter((t) => !STOPWORDS.has(t));
 
   const bigramSet = new Set();
   const cjkRuns = clean.match(CJK_RE) || [];
@@ -38,7 +50,7 @@ function extractQueryFeatures(query) {
     .map((t) => `"${t.replace(/"/g, '""')}"`)
     .join(' OR ');
 
-  return { clean, tokens, bigrams: [...bigramSet], ftsQuery };
+  return { clean, tokens, bigrams: [...bigramSet], ftsQuery, signalTokens: tokens };
 }
 
 function scoreTextMatch(haystack, features) {
@@ -50,7 +62,8 @@ function scoreTextMatch(haystack, features) {
     score += 5;
   }
 
-  for (const tok of features.tokens) {
+  // 使用过滤了停用词的信号词元打分（原 tokens 含停用词，会误放行"今天吃什么"这类）
+  for (const tok of features.signalTokens) {
     if (text.includes(tok)) score += 2;
   }
 
@@ -102,10 +115,24 @@ export function recallMemory(store, query, {
   maxKeepsakes = 3,
   maxArchives = 3,
   maxChars = 1600,
-  minVectorSim = 0.55
+  minVectorSim = 0.55,
+  // 精排最低文本分：低于此值的结果不放行（防止虚词短句触发无关回忆）
+  minTextScore = 1.0
 } = {}) {
   const features = extractQueryFeatures(query);
   const normVec = vector && vector.length > 0 ? normalizeVector(vector) : null;
+
+  // 信号词元为空（全是停用词）且没有向量 → 不触发 recall，避免"今天吃什么"这类日常噪声
+  if (features.signalTokens.length === 0 && !normVec) {    return {
+      query: features.clean,
+      letters: [],
+      topics: [],
+      keepsakes: [],
+      archives: [],
+      totalHits: 0,
+      rendered: ''
+    };
+  }
 
   if (!features.clean && !normVec) {
     return {
@@ -174,7 +201,7 @@ export function recallMemory(store, query, {
         snippet: buildSnippet(letter.letter_text, features, 220)
       };
     })
-    .filter((x) => x.score > 0)
+    .filter((x) => x.score >= minTextScore)
     .sort((a, b) => b.score - a.score || b.letter.created_at - a.letter.created_at)
     .slice(0, maxLetters);
 
@@ -193,7 +220,7 @@ export function recallMemory(store, query, {
       }
       return { topic, score, sim };
     })
-    .filter((x) => x.score > 0)
+    .filter((x) => x.score >= minTextScore)
     .sort((a, b) => b.score - a.score || b.topic.updated_at - a.topic.updated_at)
     .slice(0, maxTopics);
 
@@ -207,7 +234,7 @@ export function recallMemory(store, query, {
         scoreTextMatch(keepsake.her_feeling, features);
       return { keepsake, score };
     })
-    .filter((x) => x.score > 0)
+    .filter((x) => x.score >= minTextScore)
     .sort((a, b) => b.score - a.score || b.keepsake.occurred_at - a.keepsake.occurred_at)
     .slice(0, maxKeepsakes);
 
@@ -221,7 +248,7 @@ export function recallMemory(store, query, {
         scoreTextMatch(archive.her_feeling, features);
       return { archive, score };
     })
-    .filter((x) => x.score > 0)
+    .filter((x) => x.score >= minTextScore)
     .sort((a, b) => b.score - a.score || b.archive.occurred_at - a.archive.occurred_at)
     .slice(0, maxArchives);
 

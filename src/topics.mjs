@@ -374,8 +374,8 @@ export function recordTopicTurn(store, {
     }
   }
 
-  // 5. 重算全局激活值 + 滞回挤出
-  const allTopics = store.listTopics(scope);
+  // 5. 重算全局激活值 + 滞回挤出（排除 merged 空壳，防止已合并话题诈尸成 working）
+  const allTopics = store.listTopics(scope).filter((t) => t.tier !== 'merged');
   const scoredAll = allTopics.map((t) => {
     const hits = store.listTopicHits(t.id);
     const act = computeTopicActivation(hits, {

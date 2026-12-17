@@ -89,9 +89,9 @@ export function runTopicMerge(store, {
 } = {}) {
   const db = store.db;
 
-  // 1. 加载所有有质心的话题
+  // 1. 加载所有有质心的话题（排除已合并的空壳）
   const topicsRaw = db.prepare(
-    'SELECT id, title, tier, activation, centroid FROM topics WHERE centroid IS NOT NULL'
+    "SELECT id, title, tier, activation, centroid FROM topics WHERE centroid IS NOT NULL AND tier != 'merged'"
   ).all();
 
   const topics = topicsRaw
@@ -161,10 +161,9 @@ export function runTopicMerge(store, {
   }
 
   const stmtUpdateHitsTopic = db.prepare(
-    // 先把次话题 hits 中"主话题没有的 (turn_no, source)"迁移过来，
-    // 已存在的直接忽略（主话题已有更完整的 hit 记录）
-    'INSERT OR IGNORE INTO topic_hits (topic_id, turn_no, hit_at, weight, source) ' +
-    'SELECT ?, turn_no, hit_at, weight, source FROM topic_hits WHERE topic_id = ?'
+    // 迁移次话题 hits 到主话题，包含 emotion_score
+    'INSERT OR IGNORE INTO topic_hits (topic_id, turn_no, hit_at, weight, source, emotion_score) ' +
+    'SELECT ?, turn_no, hit_at, weight, source, emotion_score FROM topic_hits WHERE topic_id = ?'
   );
   const stmtDeleteOldHits = db.prepare(
     'DELETE FROM topic_hits WHERE topic_id = ?'
@@ -175,10 +174,6 @@ export function runTopicMerge(store, {
   const stmtUpdateCentroid = db.prepare(
     'UPDATE topics SET centroid = ? WHERE id = ?'
   );
-  // 更新 recall_fts 里的 target_id（将被合并话题的 FTS 条目迁移到主话题）
-  const stmtUpdateFts = db.prepare(
-    "UPDATE recall_fts SET target_id = ? WHERE kind = 'topic' AND target_id = ?"
-  ).run; // 如果 recall_fts 不存在会报错，先检查
 
   const hasFts = db.prepare(
     "SELECT name FROM sqlite_master WHERE type='table' AND name='recall_fts'"
@@ -187,59 +182,73 @@ export function runTopicMerge(store, {
   const mergeClusters = (clusters) => {
     db.exec('BEGIN');
     try {
-    for (const cluster of clusters) {
-      const members = cluster.map(id => topicMap.get(id)).filter(Boolean);
-      if (members.length < 2) continue;
+      for (const cluster of clusters) {
+        const members = cluster.map(id => topicMap.get(id)).filter(Boolean);
+        if (members.length < 2) continue;
 
-      // 选 activation 最高的为主话题
-      const primary = members.reduce((best, t) =>
-        (t.activation ?? 0) > (best.activation ?? 0) ? t : best
-      );
-      const secondaries = members.filter(t => t.id !== primary.id);
+        // 选 activation 最高的为主话题
+        const primary = members.reduce((best, t) =>
+          (t.activation ?? 0) > (best.activation ?? 0) ? t : best
+        );
+        const secondaries = members.filter(t => t.id !== primary.id);
 
-      log(`[merge] 合并: 主话题 "${primary.title.slice(0, 25)}" (act=${primary.activation?.toFixed(3)})`);
-      for (const s of secondaries) {
-        log(`  ← 吸收 "${s.title.slice(0, 25)}" (act=${s.activation?.toFixed(3)})`);
-      }
-
-      // 计算新质心：hits 数量加权平均
-      const hitsCount = (id) => topicHitsMap.get(id)?.size ?? 1;
-      const totalHits = members.reduce((sum, t) => sum + hitsCount(t.id), 0);
-      const dim = primary.vec.length;
-      const newCentroid = new Float32Array(dim);
-      for (const t of members) {
-        const w = hitsCount(t.id) / totalHits;
-        for (let i = 0; i < dim; i++) newCentroid[i] += w * t.vec[i];
-      }
-      // 归一化
-      let norm = 0;
-      for (let i = 0; i < dim; i++) norm += newCentroid[i] * newCentroid[i];
-      norm = Math.sqrt(norm);
-      for (let i = 0; i < dim; i++) newCentroid[i] /= norm;
-
-      // 写库
-      stmtUpdateCentroid.run(encodeF32(newCentroid), primary.id);
-
-      for (const s of secondaries) {
-        stmtUpdateHitsTopic.run(primary.id, s.id);  // 迁移 hits（IGNORE 重复）
-        stmtDeleteOldHits.run(s.id);                 // 删除次话题旧 hits
-        stmtMarkMerged.run(primary.id, s.id);
-        if (hasFts) {
-          db.prepare(
-            "UPDATE recall_fts SET target_id = ? WHERE kind = 'topic' AND target_id = ?"
-          ).run(primary.id, s.id);
+        log(`[merge] 合并: 主话题 "${primary.title.slice(0, 25)}" (act=${primary.activation?.toFixed(3)})`);
+        for (const s of secondaries) {
+          log(`  ← 吸收 "${s.title.slice(0, 25)}" (act=${s.activation?.toFixed(3)})`);
         }
-        totalMerged++;
-      }
 
-      resultClusters.push({
-        primaryId: primary.id,
-        primaryTitle: primary.title,
-        absorbed: secondaries.map(s => ({ id: s.id, title: s.title }))
-      });
-    }
-    } finally {
+        // 计算新质心：hits 数量加权平均
+        const hitsCount = (id) => topicHitsMap.get(id)?.size ?? 1;
+        const totalHits = members.reduce((sum, t) => sum + hitsCount(t.id), 0);
+        const dim = primary.vec.length;
+        const newCentroid = new Float32Array(dim);
+        for (const t of members) {
+          const w = hitsCount(t.id) / totalHits;
+          for (let i = 0; i < dim; i++) newCentroid[i] += w * t.vec[i];
+        }
+        // 归一化
+        let norm = 0;
+        for (let i = 0; i < dim; i++) norm += newCentroid[i] * newCentroid[i];
+        norm = Math.sqrt(norm);
+        for (let i = 0; i < dim; i++) newCentroid[i] /= norm;
+
+        // 写库
+        stmtUpdateCentroid.run(encodeF32(newCentroid), primary.id);
+
+        for (const s of secondaries) {
+          stmtUpdateHitsTopic.run(primary.id, s.id);  // 迁移 hits（含 emotion_score）
+          stmtDeleteOldHits.run(s.id);                 // 删除次话题旧 hits
+          stmtMarkMerged.run(primary.id, s.id);
+          // FTS：删次话题 entry_key，重刷主话题（不能用 UPDATE target_id，会破坏 entry_key 映射）
+          if (hasFts) {
+            store._deleteRecallFts('topic', s.id);
+          }
+          totalMerged++;
+        }
+
+        // FTS 重刷主话题（合并后标题未变但确保主话题 entry_key 存在）
+        if (hasFts) {
+          const primaryRow = db.prepare('SELECT * FROM topics WHERE id = ?').get(primary.id);
+          if (primaryRow) {
+            store._upsertRecallFts({
+              kind: 'topic',
+              scope: primaryRow.scope,
+              targetId: primary.id,
+              rawText: `${primaryRow.title} ${primaryRow.card || ''}`
+            });
+          }
+        }
+
+        resultClusters.push({
+          primaryId: primary.id,
+          primaryTitle: primary.title,
+          absorbed: secondaries.map(s => ({ id: s.id, title: s.title }))
+        });
+      }
       db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
     }
   };
 
