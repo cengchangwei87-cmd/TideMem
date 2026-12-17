@@ -121,7 +121,7 @@ test('Soul Fusion: 第一人称反刍日记 -> Trial 反馈不自动迎合撤回
   assert.equal(ctx.taskShortCircuited, false);
   const idxSelf = ctx.memoryPrefix.indexOf('[我对自己的理解');
   const idxJournal = ctx.memoryPrefix.indexOf('[我最近自己写下的反刍手记]');
-  const idxImp = ctx.memoryPrefix.indexOf('[她对他的主观印象 · L2');
+  const idxImp = ctx.memoryPrefix.indexOf('[她对他的主观印象]');
   assert.ok(idxSelf >= 0 && idxJournal > idxSelf && idxImp > idxJournal, 'First-person self understanding must precede L2 impressions');
   store.close();
 });

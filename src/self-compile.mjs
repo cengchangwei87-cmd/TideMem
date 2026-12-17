@@ -292,15 +292,15 @@ export function renderSelfUnderstandingForContext(store, {
   const lines = [];
   for (const n of selected) {
     const badge = n.status === 'trial'
-      ? `（v${n.version} 试用中 · 我正在试着这样理解自己，若觉得别扭随时可退回）`
-      : `（v${n.version}）`;
+      ? '（我还在慢慢确认这一点）'
+      : '';
     const why = n.rationale ? `｜缘由：${n.rationale}` : '';
     lines.push(`- ${n.text}${badge}${why}`);
   }
 
   const sections = [];
   if (lines.length > 0) {
-    sections.push(`[我对自己的理解 · 第一人称自我叙事（经免疫守卫与试用期演进）]\n${lines.join('\n')}`);
+    sections.push(`[我对自己的理解 · 第一人称自我叙事]\n${lines.join('\n')}`);
   }
   if (journals.length > 0) {
     // 尊重共筑想象：不再给“陪吃面/一起看海”贴扫兴的 [存疑/未实地发生] 警告标签

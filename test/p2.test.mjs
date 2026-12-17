@@ -65,8 +65,8 @@ test('Impressions: 矛盾累积标为 maybe_changed，60 天未验证标为 stal
     nowMs: t0
   });
   const ctx = renderImpressionsForContext(store, { nowMs: t0 + 61 * DAY });
-  assert.match(ctx.rendered, /超过60天未验证，语气宜试探/);
-  assert.match(ctx.rendered, /近期有反差，可能变了/);
+  assert.match(ctx.rendered, /久未印证，可以自然地问一问/);
+  assert.match(ctx.rendered, /近来似乎有些变化/);
   store.close();
 });
 
@@ -91,7 +91,6 @@ test('Impressions: 用户纠偏（对话/编辑页）立即修订、保留演变
   assert.equal(corrected.source, 'user_ui');
 
   const ctx = renderImpressionsForContext(store, { nowMs: t0 + 3 * DAY });
-  assert.match(ctx.rendered, /他在编辑页亲手改过/);
   assert.match(ctx.rendered, /曾以为“无辣不欢”/);
   assert.match(ctx.rendered, /最近胃不舒服暂时戒辣/);
 

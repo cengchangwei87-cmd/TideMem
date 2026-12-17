@@ -147,7 +147,7 @@ test('runDailyMaintenance: 热路径纯只读，过期近况清理与 60 天 sta
   const l0 = buildL0ContextBlock(store, { branchId: 'main', nowMs: tLater });
   assert.equal(l0.activeStatuses.length, 0);
   const impCtx = renderImpressionsForContext(store, { nowMs: tLater });
-  assert.match(impCtx.rendered, /超过60天未验证，语气宜试探/);
+  assert.match(impCtx.rendered, /久未印证，可以自然地问一问/);
 
   // 验证热路径未写库：过期 status_items 行仍在表里，impression 状态仍为 active
   const rawStatusCountBefore = store.db.prepare('SELECT COUNT(*) AS c FROM status_items').get().c;

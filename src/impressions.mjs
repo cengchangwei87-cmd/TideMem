@@ -286,27 +286,27 @@ export function renderImpressionsForContext(store, {
   const lines = rows.map((r) => {
     const traj = parseTrajectory(r.trajectory);
     const lastEdit = traj.length > 0 ? traj[traj.length - 1] : null;
-    const tags = [];
-
-    if (r.source === 'ai_inferred') tags.push('她的观察');
-    else if (r.source === 'user_ui') tags.push('他在编辑页亲手改过');
-    else tags.push('他自己说过');
-
+    // 语气修饰：只影响措辞倾向，不暴露内部来源分类或状态机名词
+    const hints = [];
     const isStale = r.status === 'stale' || (r.status === 'active' && nowMs - r.last_validated >= STALE_DAYS * DAY);
-    if (isStale) tags.push('超过60天未验证，语气宜试探');
-    if (r.status === 'maybe_changed') tags.push('近期有反差，可能变了');
+    if (isStale) hints.push('久未印证，可以自然地问一问');
+    if (r.status === 'maybe_changed') hints.push('近来似乎有些变化');
 
-    let line = `- ${r.text}（${tags.join('；')}）`;
+    let line = hints.length > 0
+      ? `- ${r.text}（${hints.join('；')}）`
+      : `- ${r.text}`;
+
     if (lastEdit) {
-      const why = lastEdit.reason ? `，因：${lastEdit.reason}` : '';
-      line += ` [演变：曾以为“${lastEdit.from}”，后由${lastEdit.by === 'user_ui' ? '他在编辑页' : '他亲口'}修正${why}]`;
+      const why = lastEdit.reason ? `，因为${lastEdit.reason}` : '';
+      const prevText = lastEdit.from ? `曾以为“${lastEdit.from}”，` : '';
+      line += ` [${prevText}后来他自己说${why}]`;
     }
     return line;
   });
 
   return {
     items: rows,
-    rendered: `[她对他的主观印象 · L2（仅描述观察，不作为强制义务）]\n${lines.join('\n')}`
+    rendered: `[她对他的主观印象]\n${lines.join('\n')}`
   };
 }
 
