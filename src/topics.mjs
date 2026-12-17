@@ -16,6 +16,14 @@
  *           两个独立话题的质心趋同到接近 1.0。
  *  - TM-03：激活衰减过快 — 在 effAge 中引入 baseTurns=3 偏置，使单次命中后 ~12 轮降到一半，
  *           而非原来的 ~2 轮，给历史话题更长的「年龄优势」窗口。
+ *  - TM-06：名义K与实际容量不一致 — renderWorkingSetForContext 增加 renderK 参数（默认=K=16），
+ *           在进入 maxCards 筛选前先按激活值取 Top-renderK，确保渲染候选池大小与名义K一致。
+ *  - TM-07：软预算超限 — 渲染时 minCards 以内的卡片在超预算时截断 card 而非完整写入，
+ *           总字数始终受 maxChars 约束，不再因 minCards 豁免导致超限。
+ *  - TM-08：单话题长期漂移 — 引入 maxCentroidShift 参数（默认 0.3），单次 EMA 更新时若
+ *           新质心与旧质心余弦距离超过阈值，则将 η 裁剪到刚好不超阈值，防止单向漂移失控。
+ *  - TM-09：卡片失鲜检测 — 当质心漂移超过 centroidStalenessThreshold（默认 0.25）时，
+ *           在返回结果中标记 staleCardTopicIds，提示上层安排卡片刷新。
  */
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -34,7 +42,11 @@ export const DEFAULT_TOPIC_CONFIG = {
   spreadWeight: 0.3,
   reviveWeight: 0.5,
   maxHitsPerTurn: 2,
-  warmupTurns: 50
+  warmupTurns: 50,
+  // TM-08：单话题长期漂移抑制（EMA 单次最大允许余弦距离变化）
+  maxCentroidShift: 0.3,
+  // TM-09：卡片失鲜检测阈值（质心漂移超此值时标记待刷新）
+  centroidStalenessThreshold: 0.25
 };
 
 // -------------------- 向量工具 --------------------
@@ -68,10 +80,44 @@ export function cosineSimilarity(a, b) {
   return dot;
 }
 
-export function updateCentroidEma(centroid, vec, eta = 0.1) {
+// TM-08 修复：引入 maxShift 参数，限制单次 EMA 更新的最大余弦距离变化，防止单向漂移失控。
+// maxShift=0（默认关闭）时行为与原版相同；maxShift>0 时若超阈值则裁剪 η。
+export function updateCentroidEma(centroid, vec, eta = 0.1, maxShift = 0) {
   const next = new Float32Array(centroid.length);
+  let effectiveEta = eta;
+
+  if (maxShift > 0) {
+    // 预计算候选新质心，检查余弦距离（1 - cosine_similarity）
+    const candidate = new Float32Array(centroid.length);
+    for (let i = 0; i < centroid.length; i++) {
+      candidate[i] = (1 - eta) * centroid[i] + eta * vec[i];
+    }
+    const norm = Math.sqrt(candidate.reduce((s, v) => s + v * v, 0));
+    if (norm > 0) {
+      let dot = 0;
+      for (let i = 0; i < centroid.length; i++) dot += centroid[i] * (candidate[i] / norm);
+      const shift = 1 - dot; // 余弦距离（0=不变, 2=完全反转）
+      if (shift > maxShift) {
+        // 裁剪 η：二分搜索使余弦距离恰好 ≤ maxShift
+        let lo = 0, hi = eta;
+        for (let iter = 0; iter < 20; iter++) {
+          const mid = (lo + hi) / 2;
+          const c2 = new Float32Array(centroid.length);
+          for (let i = 0; i < centroid.length; i++) c2[i] = (1 - mid) * centroid[i] + mid * vec[i];
+          const n2 = Math.sqrt(c2.reduce((s, v) => s + v * v, 0));
+          if (n2 === 0) { lo = mid; continue; }
+          let d2 = 0;
+          for (let i = 0; i < centroid.length; i++) d2 += centroid[i] * (c2[i] / n2);
+          if (1 - d2 > maxShift) hi = mid;
+          else lo = mid;
+        }
+        effectiveEta = lo;
+      }
+    }
+  }
+
   for (let i = 0; i < centroid.length; i++) {
-    next[i] = (1 - eta) * centroid[i] + eta * vec[i];
+    next[i] = (1 - effectiveEta) * centroid[i] + effectiveEta * vec[i];
   }
   return normalizeVector(next);
 }
@@ -143,6 +189,9 @@ export function recordTopicTurn(store, {
   const matched = [];
   const revived = [];
   let created = null;
+  // TM-09：记录本轮发生质心更新的话题 ID 及其更新前的质心（用于失鲜检测）
+  const centroidUpdated = []; // {id}
+  const originalCentroids = new Map(); // id -> Float32Array（更新前）
 
   if (workingScored.length > 0) {
     // TM-05 修复：弱命中（thetaHit ≤ Sw < thetaRevive）时，检查冷区是否有更强匹配
@@ -161,7 +210,8 @@ export function recordTopicTurn(store, {
       if (coldScored.length > 0 && coldScored[0].sim - Sw >= 0.08) {
         // 冷区强匹配优先：走复活路径，忽略弱命中的 working 话题
         const { topic, sim } = coldScored[0];
-        const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta);
+        originalCentroids.set(topic.id, unpackVector(topic.centroid));
+        const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta, config.maxCentroidShift);
         store.upsertTopic({
           ...topic,
           centroid: packVector(nextCentroid),
@@ -170,6 +220,7 @@ export function recordTopicTurn(store, {
           revive_count: (topic.revive_count || 0) + 1,
           updated_at: nowMs
         });
+        centroidUpdated.push({ id: topic.id });
         store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user' });
         store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: config.reviveWeight, source: 'revive' });
         revived.push({ id: topic.id, title: topic.title, sim });
@@ -183,8 +234,10 @@ export function recordTopicTurn(store, {
             workingScored.length === 1 ||
             workingScored[0].sim - (workingScored[1]?.sim ?? 0) >= 0.08;
           if (shouldUpdateCentroid && topic.id === workingScored[0].topic.id) {
-            const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta);
+            originalCentroids.set(topic.id, unpackVector(topic.centroid));
+            const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta, config.maxCentroidShift);
             store.upsertTopic({ ...topic, centroid: packVector(nextCentroid), below_k_turns: 0, updated_at: nowMs });
+            centroidUpdated.push({ id: topic.id });
           } else {
             store.upsertTopic({ ...topic, below_k_turns: 0, updated_at: nowMs });
           }
@@ -200,8 +253,10 @@ export function recordTopicTurn(store, {
           workingScored.length === 1 ||
           workingScored[0].sim - (workingScored[1]?.sim ?? 0) >= 0.08;
         if (shouldUpdateCentroid && topic.id === workingScored[0].topic.id) {
-          const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta);
+          originalCentroids.set(topic.id, unpackVector(topic.centroid));
+          const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta, config.maxCentroidShift);
           store.upsertTopic({ ...topic, centroid: packVector(nextCentroid), below_k_turns: 0, updated_at: nowMs });
+          centroidUpdated.push({ id: topic.id });
         } else {
           store.upsertTopic({ ...topic, below_k_turns: 0, updated_at: nowMs });
         }
@@ -219,7 +274,8 @@ export function recordTopicTurn(store, {
 
     if (coldScored.length > 0) {
       const { topic, sim } = coldScored[0];
-      const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta);
+      originalCentroids.set(topic.id, unpackVector(topic.centroid));
+      const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta, config.maxCentroidShift);
       store.upsertTopic({
         ...topic,
         centroid: packVector(nextCentroid),
@@ -230,6 +286,7 @@ export function recordTopicTurn(store, {
       });
       store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user' });
       store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: config.reviveWeight, source: 'revive' });
+      centroidUpdated.push({ id: topic.id });
       revived.push({ id: topic.id, title: topic.title, sim });
       matched.push({ id: topic.id, title: topic.title, sim });
     } else {
@@ -321,7 +378,30 @@ export function recordTopicTurn(store, {
     });
   }
 
-  return { skipped: false, matched, revived, created, evicted };
+  // TM-09：卡片失鲜检测 — 本轮质心发生更新的话题中，质心与初始/卡片语义偏离过大时标记待刷新。
+  // 口径：以本轮更新后的质心 vs 更新前质心的余弦相似度衡量漂移幅度，超过
+  //       centroidStalenessThreshold（1 - cosine > 0.25）时加入 staleCardTopicIds。
+  const staleCardTopicIds = [];
+  for (const { id } of centroidUpdated) {
+    const t = store.getTopic(id);
+    if (!t) continue;
+    const cur = unpackVector(t.centroid);
+    // 无存档原向量时跳过（新建话题无漂移可言）
+    if (!originalCentroids.has(id)) continue;
+    const orig = originalCentroids.get(id);
+    let dot = 0, n1 = 0, n2 = 0;
+    for (let i = 0; i < cur.length; i++) {
+      dot += cur[i] * orig[i];
+      n1 += cur[i] * cur[i];
+      n2 += orig[i] * orig[i];
+    }
+    const cos = (n1 > 0 && n2 > 0) ? dot / Math.sqrt(n1 * n2) : 0;
+    if (1 - cos > config.centroidStalenessThreshold) {
+      staleCardTopicIds.push(id);
+    }
+  }
+
+  return { skipped: false, matched, revived, created, evicted, staleCardTopicIds };
 }
 
 // -------------------- 价值升级守卫 & 卡片维护 --------------------
@@ -466,12 +546,18 @@ export function mergeTopics(store, { targetId, sourceId, mergedCard = null, nowM
 /**
  * 按激活值降序渲染 L3 工作集卡片（将 K=16 维护池与每轮常驻注入量解耦：
  * 优先保证本轮命中的 focusTopicIds 完整展示，其余按 ACT-R 激活值取 Top-maxCards 精简注入）
+ *
+ * TM-06 修复：先按激活值取 Top-renderK（默认=K）构成候选池，使滞回缓冲造成的
+ *             working > K 话题不再全部进入渲染候选，渲染容量与名义 K 一致。
+ * TM-07 修复：maxChars 是硬预算 — 前 minCards 张卡同样计入字数；超预算时截断
+ *             当前卡的正文而非整卡跳过，保证渲染总长不超预算。
  */
 export function renderWorkingSetForContext(store, {
   scope = 'general',
   maxChars = 1400,
   minCards = 3,
   maxCards = 6,
+  renderK = null,
   focusTopicIds = []
 } = {}) {
   const working = store.listTopics(scope, 'working');
@@ -479,10 +565,16 @@ export function renderWorkingSetForContext(store, {
     return { items: [], activeTopicIds: [], rendered: '' };
   }
 
+  // TM-06：候选池 = Top-renderK（按激活值，回退 updated_at 新者在前）
+  const cap = renderK ?? DEFAULT_TOPIC_CONFIG.K;
+  const pool = [...working]
+    .sort((a, b) => (b.activation ?? 0) - (a.activation ?? 0) || b.updated_at - a.updated_at)
+    .slice(0, cap);
+
   const focusSet = new Set(focusTopicIds);
   const ordered = [
-    ...working.filter((t) => focusSet.has(t.id)),
-    ...working.filter((t) => !focusSet.has(t.id))
+    ...pool.filter((t) => focusSet.has(t.id)),
+    ...pool.filter((t) => !focusSet.has(t.id))
   ];
 
   const selected = [];
@@ -491,7 +583,22 @@ export function renderWorkingSetForContext(store, {
     if (selected.length >= maxCards) break;
     const badge = t.value_class === 'important' ? '★' : '';
     const isFocused = focusSet.has(t.id);
-    const cardText = !isFocused && t.card.length > 160 ? `${t.card.slice(0, 160).trim()}……` : t.card;
+
+    // TM-07：maxChars 为硬预算；非 focus 卡默认 160 字截断，预算紧张时进一步收紧。
+    // 前 minCards 张可保底 60 字卡文，但保底只在总预算还装得下时生效，总长不超 maxChars。
+    const remaining = maxChars - usedChars;
+    const prefixLen = `- 【${badge}${t.title}】`.length;
+    let cardText = t.card;
+    if (!isFocused && cardText.length > 160) {
+      cardText = `${cardText.slice(0, 160).trim()}……`;
+    }
+    let allowedCard = remaining - prefixLen;
+    if (selected.length < minCards && usedChars + prefixLen + 60 <= maxChars) {
+      allowedCard = Math.max(allowedCard, 60);
+    }
+    if (cardText.length > allowedCard) {
+      cardText = allowedCard > 6 ? `${cardText.slice(0, Math.max(0, allowedCard - 1)).trim()}……` : '（略）';
+    }
     const line = `- 【${badge}${t.title}】${cardText}`;
     if (selected.length >= minCards && usedChars + line.length > maxChars) break;
     selected.push({ topic: t, line });
