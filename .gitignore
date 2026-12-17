@@ -6,3 +6,6 @@ node_modules/
 # 私人聊天回放报告、向量缓存与本地脱敏脚本仅保留在本地
 reports/
 scripts/export-benchmark-dataset.mjs
+# 回放数据（含私人聊天）与本地连接测试不上传
+data/
+scripts/_connect_test.mjs
