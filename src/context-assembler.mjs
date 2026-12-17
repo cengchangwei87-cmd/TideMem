@@ -19,6 +19,7 @@ import { buildL0ContextBlock } from './p1-context.mjs';
 import { renderImpressionsForContext } from './impressions.mjs';
 import { renderKeepsakesForContext } from './keepsakes.mjs';
 import { renderWorkingSetForContext } from './topics.mjs';
+import { recallMemory } from './recall.mjs';
 
 export function assembleTideMemContext(store, {
   branchId,
@@ -40,6 +41,7 @@ export function assembleTideMemContext(store, {
       impressions: { items: [], rendered: '' },
       keepsakes: { fullItems: [], anniversaryItems: [], titleItems: [], rendered: '' },
       workingSet: { items: [], activeTopicIds: [], rendered: '' },
+      recall: { rendered: '', archives: [], totalHits: 0 },
       l0: { rendered: '' },
       staticPrefix: '',
       dynamicContext: '',
@@ -71,9 +73,15 @@ export function assembleTideMemContext(store, {
   });
   const l0 = buildL0ContextBlock(store, { branchId, scope, nowMs, tzOffsetMinutes });
 
+  // 7. 按需翻找旧回忆（FTS 兜底，无需向量 API）：
+  //    命中 quote_archive（历史精华）与 keepsakes（实时纪念盒）原话，注入动态区
+  const recall = (userQuery && !isTaskQuery(userQuery))
+    ? recallMemory(store, userQuery, { scope, maxChars: 800 })
+    : { rendered: '', archives: [], totalHits: 0 };
+
   // 按变化频率分层，最大化 Prompt Cache 前缀缓存命中率：
   //  - staticPrefix：日/周级稳定内容（周信 + 第一人称自我叙事 + L2 印象）
-  //  - dynamicContext：轮次级动态内容（L1 联动纪念盒 + L3 活跃话题工作集）
+  //  - dynamicContext：轮次级动态内容（L1 联动纪念盒 + L3 活跃话题工作集 + 按需旧回忆）
   const staticPrefix = [
     weeklyLetter.rendered,
     selfView.rendered,
@@ -82,7 +90,8 @@ export function assembleTideMemContext(store, {
 
   const dynamicContext = [
     keepsakes.rendered,
-    workingSet.rendered
+    workingSet.rendered,
+    recall.rendered
   ].filter(Boolean).join('\n\n');
 
   const memoryPrefix = [staticPrefix, dynamicContext].filter(Boolean).join('\n\n');
@@ -94,6 +103,7 @@ export function assembleTideMemContext(store, {
     impressions,
     keepsakes,
     workingSet,
+    recall,
     l0,
     /** 日/周级稳定记忆前缀（推荐紧跟人设/P0，吃满 Prompt Cache） */
     staticPrefix,

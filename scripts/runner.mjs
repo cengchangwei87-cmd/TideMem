@@ -21,6 +21,7 @@ import { buildImpressionReviewPrompt, applyImpressionReview } from '../src/impre
 import { writeSelfJournal } from '../src/self-compile.mjs';
 import { chatRetry, embed } from '../src/llm-client.mjs';
 import { recordTopicTurn } from '../src/topics.mjs';
+import { runTopicMerge } from '../src/topic-merge.mjs';
 
 const SCOPE = 'general';
 
@@ -203,7 +204,24 @@ export async function runAsyncNextAction(store, {
 }
 
 /**
- * 对话轮次话题匹配管线（向量嵌入 → ACT-R 命中 → 返回本轮焦点 topic IDs）
+ * 每日话题合并管线（建议在每日 pipeline 结束后调用）：
+ *  扫描全量话题，把语义重叠（cosine > 0.82）且词汇重叠（Jaccard > 0.08）的话题合并成一个。
+ *  合并后 hits 迁移、recalls 更新、FTS 索引重建。
+ *
+ * @param {TideMemStore} store
+ * @param {object} [opts]
+ * @param {string} [opts.scope]
+ * @param {boolean} [opts.dryRun]  true 时只输出合并计划，不执行
+ * @returns {{ merged: number, groupsFound: number }}
+ */
+export function runDailyMerge(store, { scope = SCOPE, dryRun = false } = {}) {
+  const result = runTopicMerge(store, { scope, dryRun, log: (msg) => console.log('[merge]', msg) });
+  console.log(`[runner] 话题合并完成：合并 ${result.merged} 组，话题总数 ${result.afterCount}`);
+  return result;
+}
+
+/**
+ * 对话轮次话题匹配管线
  *
  * 在宿主收到用户消息、剥离完去语气主题短语后调用。
  * dryTopic 由宿主或小模型提取；若无法提取可传入空字符串（系统会跳过 L3）。

@@ -49,6 +49,35 @@ export const DEFAULT_TOPIC_CONFIG = {
   centroidStalenessThreshold: 0.25
 };
 
+// -------------------- 情感评分（规则，不调 LLM）--------------------
+// 返回 0.0（弱）/ 0.5（中）/ 1.0（强）
+// 强情感关键词：高强度亲密、身体接触、眼泪/哭泣、吵架、想念、晚安/早安情感句
+const EMOTION_STRONG = [
+  '亲吻', '接吻', '吻你', '吻了', '嘴巴', '舌头', '咬', '搂', '抱紧', '紧紧抱',
+  '摸', '触碰', '贴着', '压着', '趴着', '躺', '身体', '心跳', '呼吸急',
+  '哭', '泪', '眼泪', '哭了', '红了眼', '委屈', '心疼', '不舍', '依赖',
+  '吵架', '冷战', '生气', '怄气', '闹别扭', '和好',
+  '很想你', '好想你', '想死你', '思念', '挂念', '等你',
+  '喜欢你', '爱你', '在乎', '最重要',
+  '第一次', '记住了', '忘不了', '一直记得',
+];
+const EMOTION_MEDIUM = [
+  '想到', '开心', '难过', '有点怕', '担心', '紧张', '兴奋', '期待',
+  '笑', '好笑', '有意思', '在意', '特别', '珍惜', '认真',
+  '晚安', '早安', '早上好', '睡了', '好好睡',
+];
+
+export function scoreEmotion(text) {
+  if (!text) return 0.0;
+  for (const kw of EMOTION_STRONG) {
+    if (text.includes(kw)) return 1.0;
+  }
+  for (const kw of EMOTION_MEDIUM) {
+    if (text.includes(kw)) return 0.5;
+  }
+  return 0.0;
+}
+
 // -------------------- 向量工具 --------------------
 export function normalizeVector(vec) {
   const f32 = vec instanceof Float32Array ? Float32Array.from(vec) : Float32Array.from(vec);
@@ -129,7 +158,7 @@ export function computeTopicActivation(hits, {
   valueClass = 'daily',
   config = DEFAULT_TOPIC_CONFIG
 }) {
-  const d = valueClass === 'important' ? config.decayImportant : config.decayDaily;
+  const dBase = valueClass === 'important' ? config.decayImportant : config.decayDaily;
   let sum = 0;
   for (const h of hits) {
     const deltaTurns = Math.max(0, turnNo - h.turn_no);
@@ -137,6 +166,9 @@ export function computeTopicActivation(hits, {
     // TM-03 修复：baseTurns 偏置拉平初始衰减斜率，
     // 使单次命中的激活权重和在 9~16 轮（而非 2~3 轮）内降到一半。
     const effAge = config.baseTurns + deltaTurns + config.gammaDays * Math.min(deltaDays, config.dMaxDays) + 1;
+    // 情感评分衰减补偿：强情感 hit（score=1）等效衰减速率降为 d/1.5，让其寿命更长
+    const emoScore = h.emotion_score ?? 0;
+    const d = dBase / (1 + 0.5 * emoScore);
     sum += h.weight * Math.pow(effAge, -d);
   }
   return sum > 0 ? Math.log(sum) : -Infinity;
@@ -210,6 +242,7 @@ export function recordTopicTurn(store, {
       if (coldScored.length > 0 && coldScored[0].sim - Sw >= 0.08) {
         // 冷区强匹配优先：走复活路径，忽略弱命中的 working 话题
         const { topic, sim } = coldScored[0];
+        const emoScore = scoreEmotion(dryTopic);
         originalCentroids.set(topic.id, unpackVector(topic.centroid));
         const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta, config.maxCentroidShift);
         store.upsertTopic({
@@ -221,13 +254,14 @@ export function recordTopicTurn(store, {
           updated_at: nowMs
         });
         centroidUpdated.push({ id: topic.id });
-        store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user' });
+        store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user', emotionScore: emoScore });
         store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: config.reviveWeight, source: 'revive' });
         revived.push({ id: topic.id, title: topic.title, sim });
         matched.push({ id: topic.id, title: topic.title, sim });
         // 跳过常规 working 匹配逻辑（fall through to step 4）
       } else {
         // 弱命中但冷区无更强匹配，正常走 working 匹配
+        const emoScore2 = scoreEmotion(dryTopic);
         for (const { topic, sim } of workingScored) {
           // TM-02 修复：只有主话题领先次话题 ≥ 0.08 才更新质心，接近打平均不更新
           const shouldUpdateCentroid =
@@ -241,12 +275,13 @@ export function recordTopicTurn(store, {
           } else {
             store.upsertTopic({ ...topic, below_k_turns: 0, updated_at: nowMs });
           }
-          store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user' });
+          store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user', emotionScore: emoScore2 });
           matched.push({ id: topic.id, title: topic.title, sim });
         }
       }
     } else {
       // 强命中（Sw ≥ thetaRevive）：正常更新，但 TM-02 仍需分离激活与学习
+      const emoScore3 = scoreEmotion(dryTopic);
       for (const { topic, sim } of workingScored) {
         // 多命中时：只有最高相似度话题领先 ≥ 0.08 才更新质心
         const shouldUpdateCentroid =
@@ -260,7 +295,7 @@ export function recordTopicTurn(store, {
         } else {
           store.upsertTopic({ ...topic, below_k_turns: 0, updated_at: nowMs });
         }
-        store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user' });
+        store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user', emotionScore: emoScore3 });
         matched.push({ id: topic.id, title: topic.title, sim });
       }
     }
@@ -274,6 +309,7 @@ export function recordTopicTurn(store, {
 
     if (coldScored.length > 0) {
       const { topic, sim } = coldScored[0];
+      const emoScore4 = scoreEmotion(dryTopic);
       originalCentroids.set(topic.id, unpackVector(topic.centroid));
       const nextCentroid = updateCentroidEma(unpackVector(topic.centroid), vec, config.eta, config.maxCentroidShift);
       store.upsertTopic({
@@ -284,7 +320,7 @@ export function recordTopicTurn(store, {
         revive_count: (topic.revive_count || 0) + 1,
         updated_at: nowMs
       });
-      store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user' });
+      store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user', emotionScore: emoScore4 });
       store.addTopicHit({ topicId: topic.id, turnNo, hitAt: nowMs, weight: config.reviveWeight, source: 'revive' });
       centroidUpdated.push({ id: topic.id });
       revived.push({ id: topic.id, title: topic.title, sim });
@@ -293,6 +329,7 @@ export function recordTopicTurn(store, {
       // 3. 都不匹配 -> 新建话题
       const id = newTopicId || `topic:${scope}:${turnNo}:${nowMs}`;
       const title = dryTopic.trim().slice(0, 40);
+      const emoScore = scoreEmotion(dryTopic);
       const row = {
         id,
         scope,
@@ -306,10 +343,12 @@ export function recordTopicTurn(store, {
         below_k_turns: 0,
         revive_count: 0,
         created_at: nowMs,
-        updated_at: nowMs
+        updated_at: nowMs,
+        founding_seq: turnNo,
+        founding_text: dryTopic.trim().slice(0, 200)
       };
       store.upsertTopic(row);
-      store.addTopicHit({ topicId: id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user' });
+      store.addTopicHit({ topicId: id, turnNo, hitAt: nowMs, weight: 1.0, source: 'user', emotionScore: emoScore });
       created = { id, title };
       matched.push({ id, title, sim: 1.0 });
     }

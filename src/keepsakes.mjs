@@ -35,7 +35,8 @@ export function addKeepsake(store, {
   occurredAt,
   addedBy = 'user', // 'user' | 'her' | 'mutual'
   linkedTopic = '',
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  offline = false // 离线回填：跳过"her 每周 2 条"频控（容量上限仍生效）
 }) {
   if (!['user', 'her', 'mutual'].includes(addedBy)) {
     throw new Error(`Invalid addedBy: ${addedBy}`);
@@ -53,8 +54,8 @@ export function addKeepsake(store, {
     };
   }
 
-  // 她主动收入时采用温和的每周频率节制（用户收入不受限）
-  if (addedBy === 'her') {
+  // 她主动收入时采用温和的每周频率节制（用户收入不受限）；离线回填跳过
+  if (addedBy === 'her' && !offline) {
     const recentHer = store.countRecentHerKeepsakes(scope, nowMs - 7 * DAY);
     if (recentHer >= HER_WEEKLY_LIMIT) {
       return {

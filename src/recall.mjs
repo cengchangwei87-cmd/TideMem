@@ -100,6 +100,7 @@ export function recallMemory(store, query, {
   maxLetters = 2,
   maxTopics = 3,
   maxKeepsakes = 3,
+  maxArchives = 3,
   maxChars = 1600,
   minVectorSim = 0.55
 } = {}) {
@@ -112,6 +113,7 @@ export function recallMemory(store, query, {
       letters: [],
       topics: [],
       keepsakes: [],
+      archives: [],
       totalHits: 0,
       rendered: ''
     };
@@ -122,6 +124,7 @@ export function recallMemory(store, query, {
   const letterMap = new Map();
   const topicMap = new Map();
   const keepsakeMap = new Map();
+  const archiveMap = new Map();
 
   for (const hit of ftsHits) {
     const bm25Bonus = Math.max(0.2, 2.0 / (1 + Math.abs(Number(hit.rank) || 0)));
@@ -139,6 +142,11 @@ export function recallMemory(store, query, {
       const row = store.getKeepsake(hit.target_id);
       if (row && row.scope === scope) {
         keepsakeMap.set(row.id, { row, bm25Bonus });
+      }
+    } else if (hit.kind === 'quote_archive') {
+      const row = store.getQuoteArchive(hit.target_id);
+      if (row && row.scope === scope) {
+        archiveMap.set(row.id, { row, bm25Bonus });
       }
     }
   }
@@ -203,13 +211,28 @@ export function recallMemory(store, query, {
     .sort((a, b) => b.score - a.score || b.keepsake.occurred_at - a.keepsake.occurred_at)
     .slice(0, maxKeepsakes);
 
-  const totalHits = letters.length + topics.length + keepsakes.length;
+  // 5. 精排历史原话精华档案
+  const archives = [...archiveMap.values()]
+    .map(({ row: archive, bm25Bonus }) => {
+      const score =
+        bm25Bonus +
+        scoreTextMatch(archive.title, features) * 1.5 +
+        scoreTextMatch(archive.quotes, features) * 1.3 +
+        scoreTextMatch(archive.her_feeling, features);
+      return { archive, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || b.archive.occurred_at - a.archive.occurred_at)
+    .slice(0, maxArchives);
+
+  const totalHits = letters.length + topics.length + keepsakes.length + archives.length;
   if (totalHits === 0) {
     return {
       query: features.clean,
       letters: [],
       topics: [],
       keepsakes: [],
+      archives: [],
       totalHits: 0,
       rendered: ''
     };
@@ -230,6 +253,10 @@ export function recallMemory(store, query, {
     const feeling = keepsake.her_feeling ? `｜感受：${keepsake.her_feeling}` : '';
     pushLine(`- [纪念盒·${keepsake.title}] “${keepsake.quotes}”${feeling}`);
   }
+  for (const { archive } of archives) {
+    const feeling = archive.her_feeling ? `｜感受：${archive.her_feeling}` : '';
+    pushLine(`- [历史精华·${archive.title}] “${archive.quotes}”${feeling}`);
+  }
   for (const { letter, snippet } of letters) {
     const herPart = letter.her_words ? `｜当时的话：${letter.her_words.slice(0, 120)}` : '';
     pushLine(`- [旧周信·${letter.week_label}] ${snippet}${herPart}`);
@@ -244,6 +271,7 @@ export function recallMemory(store, query, {
     letters,
     topics,
     keepsakes,
+    archives,
     totalHits,
     rendered: lines.length > 0 ? `[按需翻找的旧回忆 · 只读]\n${lines.join('\n')}` : ''
   };

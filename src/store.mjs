@@ -114,6 +114,22 @@ export class TideMemStore {
       CREATE INDEX IF NOT EXISTS idx_keepsakes_scope_created
         ON keepsakes(scope, created_at);
 
+      -- P2.5: 历史原话精华档案（离线提取，不占纪念盒容量）
+      CREATE TABLE IF NOT EXISTS quote_archive (
+        id            TEXT PRIMARY KEY,
+        scope         TEXT NOT NULL DEFAULT 'general',
+        source        TEXT NOT NULL DEFAULT 'backfill',   -- 'backfill' | 'daily_scan'
+        occurred_at   INTEGER NOT NULL,
+        turn_seq      INTEGER,
+        title         TEXT NOT NULL,
+        quotes        TEXT NOT NULL,
+        her_feeling   TEXT NOT NULL DEFAULT '',
+        created_at    INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_quote_archive_scope_occurred
+        ON quote_archive(scope, occurred_at);
+
       -- P2: 共同雕刻审计日志（编辑页与纪念盒所有操作均留痕，对双方透明）
       CREATE TABLE IF NOT EXISTS memory_audit (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -224,6 +240,20 @@ export class TideMemStore {
         tokens
       );
     `);
+
+    // ---- 迁移：给现有数据库补列（新建数据库已通过 CREATE TABLE 包含） ----
+    this._ensureColumn('topics', 'founding_seq', 'INTEGER');
+    this._ensureColumn('topics', 'founding_text', 'TEXT');
+    this._ensureColumn('topic_hits', 'emotion_score', 'REAL DEFAULT 0.0');
+    this._ensureColumn('topics', 'merged_into', 'TEXT');
+  }
+
+  /** 仅当列不存在时添加（SQLite 不支持 IF NOT EXISTS，手动检测） */
+  _ensureColumn(table, col, typeDef) {
+    const exists = this.db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === col);
+    if (!exists) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${typeDef}`);
+    }
   }
 
   // ---- Backup & Derived FTS5 Index ----
@@ -311,10 +341,23 @@ export class TideMemStore {
       });
     }
 
+    const archives = scope
+      ? this.listQuoteArchive(scope, 9999)
+      : this.db.prepare('SELECT * FROM quote_archive').all();
+    for (const a of archives) {
+      this._upsertRecallFts({
+        kind: 'quote_archive',
+        scope: a.scope,
+        targetId: a.id,
+        rawText: `${a.title} ${a.quotes} ${a.her_feeling}`
+      });
+    }
+
     return {
       lettersIndexed: letters.length,
       topicsIndexed: topics.length,
-      keepsakesIndexed: keepsakes.length
+      keepsakesIndexed: keepsakes.length,
+      archivesIndexed: archives.length
     };
   }
 
@@ -532,7 +575,47 @@ export class TideMemStore {
     return Number(row?.cnt || 0);
   }
 
-  // ---- P3: Topics / Hits / Links ----
+  // ---- P2.5: Quote Archive（历史原话精华，不占纪念盒容量） ----
+  insertQuoteArchive(row) {
+    this.db
+      .prepare(`
+        INSERT OR IGNORE INTO quote_archive (
+          id, scope, source, occurred_at, turn_seq, title, quotes, her_feeling, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        row.id,
+        row.scope ?? 'general',
+        row.source ?? 'backfill',
+        row.occurred_at,
+        row.turn_seq ?? null,
+        row.title,
+        row.quotes,
+        row.her_feeling ?? '',
+        row.created_at ?? Date.now()
+      );
+    this._upsertRecallFts({
+      kind: 'quote_archive',
+      scope: row.scope ?? 'general',
+      targetId: row.id,
+      rawText: `${row.title} ${row.quotes} ${row.her_feeling ?? ''}`
+    });
+  }
+
+  listQuoteArchive(scope = 'general', limit = 200) {
+    return this.db
+      .prepare('SELECT * FROM quote_archive WHERE scope = ? ORDER BY occurred_at DESC LIMIT ?')
+      .all(scope, limit);
+  }
+
+  countQuoteArchive(scope = 'general') {
+    const r = this.db.prepare('SELECT COUNT(*) c FROM quote_archive WHERE scope = ?').get(scope);
+    return Number(r?.c || 0);
+  }
+
+  getQuoteArchive(id) {
+    return this.db.prepare('SELECT * FROM quote_archive WHERE id = ?').get(id) || null;
+  }
   getTopic(id) {
     return this.db.prepare('SELECT * FROM topics WHERE id = ?').get(id) || null;
   }
@@ -542,8 +625,9 @@ export class TideMemStore {
       .prepare(`
         INSERT INTO topics (
           id, scope, title, card, centroid, value_class, value_evidence,
-          tier, activation, below_k_turns, revive_count, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          tier, activation, below_k_turns, revive_count, created_at, updated_at,
+          founding_seq, founding_text, merged_into
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title = excluded.title,
           card = excluded.card,
@@ -554,7 +638,8 @@ export class TideMemStore {
           activation = excluded.activation,
           below_k_turns = excluded.below_k_turns,
           revive_count = excluded.revive_count,
-          updated_at = excluded.updated_at
+          updated_at = excluded.updated_at,
+          merged_into = COALESCE(excluded.merged_into, merged_into)
       `)
       .run(
         row.id,
@@ -569,7 +654,10 @@ export class TideMemStore {
         row.below_k_turns,
         row.revive_count,
         row.created_at,
-        row.updated_at
+        row.updated_at,
+        row.founding_seq ?? null,
+        row.founding_text ?? null,
+        row.merged_into ?? null
       );
     if (row.tier === 'cold') {
       this._upsertRecallFts({
@@ -601,18 +689,18 @@ export class TideMemStore {
       .all(scope);
   }
 
-  addTopicHit({ topicId, turnNo, hitAt, weight = 1.0, source = 'user' }) {
+  addTopicHit({ topicId, turnNo, hitAt, weight = 1.0, source = 'user', emotionScore = 0.0 }) {
     this.db
       .prepare(`
-        INSERT OR IGNORE INTO topic_hits (topic_id, turn_no, hit_at, weight, source)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT OR IGNORE INTO topic_hits (topic_id, turn_no, hit_at, weight, source, emotion_score)
+        VALUES (?, ?, ?, ?, ?, ?)
       `)
-      .run(topicId, turnNo, hitAt, weight, source);
+      .run(topicId, turnNo, hitAt, weight, source, emotionScore);
   }
 
   listTopicHits(topicId) {
     return this.db
-      .prepare('SELECT topic_id, turn_no, hit_at, weight, source FROM topic_hits WHERE topic_id = ?')
+      .prepare('SELECT topic_id, turn_no, hit_at, weight, source, emotion_score FROM topic_hits WHERE topic_id = ?')
       .all(topicId);
   }
 
