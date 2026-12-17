@@ -14,6 +14,8 @@
  *  - TM-02：双话题质心趋同 — 多命中时激活与学习分离；只有主话题（最高相似度）领先
  *           次话题 ≥ 0.08 时才更新主话题质心；接近打平的情况均不更新，防止共享输入导致
  *           两个独立话题的质心趋同到接近 1.0。
+ *  - TM-03：激活衰减过快 — 在 effAge 中引入 baseTurns=3 偏置，使单次命中后 ~12 轮降到一半，
+ *           而非原来的 ~2 轮，给历史话题更长的「年龄优势」窗口。
  */
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -28,6 +30,7 @@ export const DEFAULT_TOPIC_CONFIG = {
   decayImportant: 0.3,
   gammaDays: 2.0,
   dMaxDays: 30,
+  baseTurns: 3,
   spreadWeight: 0.3,
   reviveWeight: 0.5,
   maxHitsPerTurn: 2,
@@ -85,7 +88,9 @@ export function computeTopicActivation(hits, {
   for (const h of hits) {
     const deltaTurns = Math.max(0, turnNo - h.turn_no);
     const deltaDays = Math.max(0, (nowMs - h.hit_at) / DAY);
-    const effAge = deltaTurns + config.gammaDays * Math.min(deltaDays, config.dMaxDays) + 1;
+    // TM-03 修复：baseTurns 偏置拉平初始衰减斜率，
+    // 使单次命中的激活权重和在 9~16 轮（而非 2~3 轮）内降到一半。
+    const effAge = config.baseTurns + deltaTurns + config.gammaDays * Math.min(deltaDays, config.dMaxDays) + 1;
     sum += h.weight * Math.pow(effAge, -d);
   }
   return sum > 0 ? Math.log(sum) : -Infinity;
